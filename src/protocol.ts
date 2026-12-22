@@ -29,8 +29,8 @@ export type CardDetail = Card & {
   moreComments: boolean
   /** True when some checklist items or attachments were left out for size. */
   truncated: boolean
-  /** Names the text an agent would get; `card.start` refuses if the card has changed since. */
-  version: string
+  /** What an agent would get; `card.start` refuses if the card has changed since. */
+  prompt: string
   /** The workspace started from this card, while it still exists. */
   workspaceId: string | null
 }
@@ -52,10 +52,12 @@ declare module 'orca' {
     }
     'projects.list': { output: Project[] }
     'card.start': {
-      input: { cardId: string; projectId: string; hostId: string | null; agent: string; baseBranch?: string; version: string }
-      /** `conflict` when the card changed after `version` was read. */
+      input: { cardId: string; projectId: string; hostId: string | null; agent: string; baseBranch?: string; prompt: string }
+      /** `conflict` when the card changed after `prompt` was read. */
       output: { workspaceId: string; existing: boolean }
     }
+    /** Forgets the card's workspace; the workspace itself stays. */
+    'card.unlink': { input: { cardId: string }; output: { ok: true } }
     'workspace.open': { input: { workspaceId: string }; output: { ok: true } }
   }
 }

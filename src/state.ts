@@ -11,6 +11,8 @@ export const boards = atom<Board[]>([])
 export const boardId = atom('boardId', '', { persist: 'plugin' })
 export const board = atom<BoardView | null>(null)
 export const card = atom<CardDetail | null>(null)
+/** Set when the card's workspace could not be opened, which may mean it is gone. */
+export const openFailed = atom(false)
 /** The part of the open card that shows. */
 export const cardTab = atom('description')
 export const projects = atom<Project[]>([])
@@ -166,6 +168,7 @@ export const openCard = (id: string) =>
       set(projectKey, found[0] ? keyOf(found[0]) : '')
     }
     set(cardTab, 'description')
+    set(openFailed, false)
     set(card, detail)
   })
 
@@ -224,7 +227,7 @@ export const startAgent = () =>
     }
     const { workspaceId, existing } = await plugin.request(
       'card.start',
-      { version: current.version, cardId: current.id, projectId: project.id, hostId: project.hostId, agent: read(agent), baseBranch: read(baseBranch) },
+      { prompt: current.prompt, cardId: current.id, projectId: project.id, hostId: project.hostId, agent: read(agent), baseBranch: read(baseBranch) },
       // Creating a worktree also runs the project's setup.
       { timeoutMs: 120_000 }
     ).catch(async (failure: { code?: string }) => {
@@ -241,6 +244,18 @@ export const openWorkspace = () =>
   run('Opening workspace', async () => {
     const workspaceId = read(card)?.workspaceId
     if (workspaceId) {
+      set(openFailed, true)
       await plugin.request('workspace.open', { workspaceId })
+      set(openFailed, false)
+    }
+  })
+
+export const unlinkWorkspace = () =>
+  run('Unlinking workspace', async () => {
+    const id = read(card)?.id
+    if (id) {
+      await plugin.request('card.unlink', { cardId: id })
+      changeCard(id, (now) => ({ ...now, workspaceId: null }))
+      set(openFailed, false)
     }
   })

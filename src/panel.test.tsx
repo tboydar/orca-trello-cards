@@ -58,7 +58,7 @@ test('moves a card and starts an agent', async () => {
   await shown.press({ type: 'Button', text: 'Start agent' })
   assert.deepEqual(sent, [
     { cardId: ids.card, listId: ids.doing },
-    { version: 'v1', cardId: ids.card, projectId: 'p1', hostId: 'local', agent: 'claude', baseBranch: 'dev' }
+    { prompt: 'Work on this Trello card', cardId: ids.card, projectId: 'p1', hostId: 'local', agent: 'claude', baseBranch: 'dev' }
   ])
   assert.ok(shown.find({ type: 'Button', text: 'Open workspace' }))
   assert.deepEqual(shown.errors, [])
@@ -171,6 +171,26 @@ test('going back during a move stays back', async () => {
   await Promise.all([moving, leaving])
   await shown.settled()
   assert.equal(shown.find({ type: 'Button', text: 'Back to board' }), null)
+  await shown.unmount()
+})
+
+test('a workspace that will not open can be unlinked', async () => {
+  const host = mockHost({
+    requests: {
+      ...base,
+      'card.get': { ...detail, workspaceId: 'w1' },
+      'workspace.open': () => {
+        throw hostError('not_found', 'No such workspace.')
+      },
+      'card.unlink': { ok: true }
+    }
+  })
+  const shown = await mount(panel, { host })
+  await shown.press({ type: 'ListItem', label: 'Fix login redirect' })
+  assert.equal(shown.find({ type: 'Button', text: 'Unlink workspace' }), null)
+  await shown.press({ type: 'Button', text: 'Open workspace' })
+  await shown.press({ type: 'Button', text: 'Unlink workspace' })
+  assert.ok(shown.find({ type: 'Button', text: 'Start agent' }))
   await shown.unmount()
 })
 

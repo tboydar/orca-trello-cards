@@ -1,6 +1,6 @@
 import type { OrcaWorkerApi } from 'orca/worker'
 import './protocol'
-import { cardPrompt, promptVersion, workspaceName } from './prompt'
+import { cardPrompt, workspaceName } from './prompt'
 import { fail, requireId, requireToken, trello } from './trello'
 
 /** Token and member in one record, so they always belong together. */
@@ -103,7 +103,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     ])
     return {
       ...card,
-      version: await promptVersion(cardPrompt(card)),
+      prompt: cardPrompt(card),
       // While its agent has not started, the card still offers Start agent.
       workspaceId: pending ? null : linked
     }
@@ -138,7 +138,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       .map(({ id, hostId, name }) => ({ id, hostId, name }))
   })
 
-  orca.panels.handle('card.start', async (input) => {
+  orca.panels.handle('card.start', async (input, { signal }) => {
     const cardId = requireId(input?.cardId, 'card')
     if (!input?.projectId || !input.agent) {
       throw fail('invalid_params', 'Choose a project and an agent.')
@@ -158,40 +158,72 @@ export default function activate(orca: OrcaWorkerApi): void {
       const { token, member } = await session()
       const card = await trello.card(token, member.id, cardId)
       const prompt = cardPrompt(card)
-      if ((await promptVersion(prompt)) !== input.version) {
+      if (prompt !== input.prompt) {
         throw fail('conflict', 'This card changed after you opened it. Read it again, then start.')
       }
       if ((await readSession())?.token !== token) {
         throw fail('cancelled', 'Trello was disconnected, so no agent was started.')
       }
-      let workspaceId = linked
-      if (!workspaceId) {
-        // Created and saved before the agent starts: a failed start then keeps its workspace.
-        const created = await orca.host.call('workspace.create', {
-          projectId: input.projectId,
-          ...(input.hostId ? { hostId: input.hostId } : {}),
-          ...(input.baseBranch?.trim() ? { baseBranch: input.baseBranch.trim() } : {}),
-          name: workspaceName(card)
-        })
-        workspaceId = created.workspaceId
-        await orca.storage.set(pendingKey(cardId), true)
-        const link: Link = { id: workspaceId, hostId: input.hostId ?? 'local' }
+      if (signal.aborted) {
+        throw fail('cancelled', 'The panel closed, so no agent was started.')
+      }
+      const save = async (id: string) => {
+        const link: Link = { id, hostId: input.hostId ?? 'local' }
         await orca.storage.set(linkKey(cardId), link)
       }
-      try {
-        await orca.host.call('agent.launch', { workspaceId, agent: input.agent, prompt })
-      } catch (error) {
-        orca.log(`agent.launch failed: ${(error as Error).message}`)
-        throw fail(
+      const notStarted = (error: unknown) => {
+        orca.log(`The agent did not start: ${(error as Error).message}`)
+        return fail(
           'action_failed',
           'The workspace is ready, but the agent did not start. Press Start agent to try again there.'
         )
       }
-      await orca.storage.delete(pendingKey(cardId))
-      return { workspaceId, existing: false }
+
+      if (linked) {
+        await orca.host
+          .call('agent.launch', { workspaceId: linked, agent: input.agent, prompt })
+          .catch((error) => {
+            throw notStarted(error)
+          })
+        await orca.storage.delete(pendingKey(cardId))
+        return { workspaceId: linked, existing: false }
+      }
+
+      // Written first, so storage that cannot save stops this before anything is created.
+      await orca.storage.set(pendingKey(cardId), true)
+      try {
+        const { workspaceId } = await orca.host.call('workspace.create', {
+          projectId: input.projectId,
+          ...(input.hostId ? { hostId: input.hostId } : {}),
+          ...(input.baseBranch?.trim() ? { baseBranch: input.baseBranch.trim() } : {}),
+          name: workspaceName(card),
+          agent: input.agent,
+          prompt
+        })
+        await save(workspaceId)
+        await orca.storage.delete(pendingKey(cardId))
+        return { workspaceId, existing: false }
+      } catch (error) {
+        // When only the agent failed, Orca's error names the workspace it made.
+        const { workspaces } = await orca.host.call('workspace.list')
+        const made = workspaces.find(({ id }) => String((error as Error).message).includes(id))
+        if (!made) {
+          await orca.storage.delete(pendingKey(cardId))
+          throw error
+        }
+        await save(made.id)
+        throw notStarted(error)
+      }
     } finally {
       starting.delete(cardId)
     }
+  })
+
+  orca.panels.handle('card.unlink', async (input) => {
+    const cardId = requireId(input?.cardId, 'card')
+    await orca.storage.delete(linkKey(cardId))
+    await orca.storage.delete(pendingKey(cardId))
+    return { ok: true as const }
   })
 
   orca.panels.handle('workspace.open', async (input) => {

@@ -32,7 +32,7 @@ export const detail: CardDetail = {
   ],
   moreComments: false,
   truncated: false,
-  version: 'v1',
+  prompt: 'Work on this Trello card',
   workspaceId: null
 }
 export const projects: Project[] = [{ id: 'p1', hostId: 'local', name: 'website' }]
@@ -83,6 +83,6 @@ export const showcaseCard: CardDetail = {
   ],
   moreComments: false,
   truncated: false,
-  version: 'v1',
+  prompt: 'Work on this Trello card',
   workspaceId: null
 }

@@ -1,12 +1,13 @@
 import {
-  Badge, Box, Button, Heading, Input, List, ListItem, Markdown, Progress, read,
+  Badge, Box, Button, Code, Collapsible, Heading, Input, List, ListItem, Markdown, Progress, read,
   RelativeTime, Row, Select, set, shell, Stack, Tab, Tabs, Text
 } from 'orca'
 import { dueText, isLate } from './board-screen'
 import { t } from './i18n'
 import type { CardDetail } from './protocol'
 import {
-  agent, baseBranch, board, busy, card, cardTab, closeCard, keyOf, moveCard, openWorkspace, projectKey, projects, startAgent
+  agent, baseBranch, board, busy, card, cardTab, closeCard, keyOf, moveCard, openFailed, openWorkspace,
+  projectKey, projects, startAgent, unlinkWorkspace
 } from './state'
 
 const AGENTS = [
@@ -55,6 +56,11 @@ function AgentForm() {
         options={AGENTS}
         onChange={(value) => set(agent, value)}
       />
+      <Collapsible title={t('What the agent gets')}>
+        <Box maxHeight={240} scroll="y">
+          <Code block>{read(card)?.prompt ?? ''}</Code>
+        </Box>
+      </Collapsible>
       <Button icon="play" disabled={working} onPress={startAgent}>
         {t('Start agent')}
       </Button>
@@ -75,6 +81,16 @@ function StartAgent() {
           <Button icon="branch" disabled={read(busy) !== null} onPress={openWorkspace}>
             {t('Open workspace')}
           </Button>
+          {read(openFailed) ? (
+            <>
+              <Text muted size="xs">
+                {t('If the workspace is gone, unlink it to start again. Unlinking deletes nothing.')}
+              </Text>
+              <Button variant="ghost" disabled={read(busy) !== null} onPress={unlinkWorkspace}>
+                {t('Unlink workspace')}
+              </Button>
+            </>
+          ) : null}
         </>
       ) : read(projects).length === 0 ? (
         <Text muted>{t('Add a Git project to Orca to start an agent from this card.')}</Text>

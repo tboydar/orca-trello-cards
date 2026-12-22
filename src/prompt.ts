@@ -26,12 +26,6 @@ export function cardPrompt(card: CardText): string {
   ].join('\n\n')
 }
 
-/** Changes whenever the text an agent would get does. */
-export async function promptVersion(prompt: string): Promise<string> {
-  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(prompt))
-  return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, '0')).join('')
-}
-
 /** Used for a branch, so ASCII only; a title without any still gets the card number. */
 export function workspaceName(card: { number: number; name: string }): string {
   const slug = card.name

@@ -143,7 +143,7 @@ function toCard(raw: RawCard, memberId: string): Card {
   }
 }
 
-export type CardText = Omit<CardDetail, 'workspaceId' | 'version'>
+export type CardText = Omit<CardDetail, 'workspaceId' | 'prompt'>
 
 export const trello = {
   me: (token: string) =>

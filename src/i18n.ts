@@ -39,6 +39,12 @@ const zh: Record<string, string> = {
   List: '列表',
   Members: '成員',
   'No description': '沒有說明',
+  'What the agent gets': 'agent 會收到的內容',
+  'Unlink workspace': '解除工作區對應',
+  'Unlinking workspace': '正在解除對應',
+  'If the workspace is gone, unlink it to start again. Unlinking deletes nothing.':
+    '如果工作區已經不在了，解除對應後就能重新開始。這不會刪除任何東西。',
+  'The panel closed, so no agent was started.': '面板已關閉，因此沒有啟動 agent。',
   'Card content': '卡片內容',
   Checklist: '待辦清單',
   'No checklist': '沒有待辦清單',
