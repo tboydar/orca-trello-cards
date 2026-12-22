@@ -1,5 +1,5 @@
 import { afterEach, assert, hostError, mockHost, mountWorker, test } from 'orca/testing'
-import { cli } from './chat'
+import { cli, commandPath, runCommand } from './chat'
 import { ids, token } from './fixtures'
 import { cardPrompt, workspaceName } from './prompt'
 import { API_KEY, deps } from './trello'
@@ -135,6 +135,7 @@ function startHost(agentFails = () => false, truncated = false) {
         if (agentFails()) throw hostError('action_failed', 'Workspace w1 was created, but its agent failed.')
         return { workspaceId: 'w1', terminalId: 't1' }
       },
+      'project.list': { projects: [], truncated: false },
       'workspace.list': () => ({ workspaces: truncated ? workspaces.slice(0, 1) : workspaces, truncated }),
       'agent.launch': () => {
         if (agentFails()) throw hostError('action_failed', 'no such agent')
@@ -153,7 +154,7 @@ test('starts one workspace per card and reuses it', async () => {
   const input = { ...startInput, prompt }
   const results = await Promise.allSettled([worker.request('card.start', input), worker.request('card.start', input)])
   assert.deepEqual(results.map((result) => result.status).sort(), ['fulfilled', 'rejected'])
-  assert.deepEqual(await worker.request('card.start', input), { workspaceId: 'w1', existing: true, surface: null })
+  assert.deepEqual(await worker.request('card.start', input), { workspaceId: 'w1', existing: true, surface: null, promptSent: true })
   assert.match(prompt, /Broken/)
   assert.deepEqual(host.callsOf('workspace.create'), [
     { projectId: 'p1', hostId: 'local', baseBranch: 'dev', name: 'trello-12-fix-login-redirect', agent: 'claude', prompt }
@@ -203,7 +204,7 @@ test('opens a chat through the orca command, with the card text as one argument'
     calls.push(args)
     return JSON.stringify({
       ok: true,
-      result: { worktree: { identity: { key: 'wt2:local:n1' } }, launch: { outcome: { kind: 'structured' } } }
+      result: { worktree: { identity: { key: 'wt2:local:n1' } }, launch: { outcome: { kind: 'structured' }, prompt: { outcome: 'journaled' } } }
     })
   }
   const host = startHost()
@@ -211,12 +212,56 @@ test('opens a chat through the orca command, with the card text as one argument'
   const { prompt } = await worker.request('card.get', { cardId: ids.card })
   const chat = { ...startInput, prompt, surface: 'chat' as const }
   assert.deepEqual(await worker.request('card.start', chat), {
-    workspaceId: 'identity:wt2:local:n1', existing: false, surface: 'chat'
+    workspaceId: 'identity:wt2:local:n1', existing: false, surface: 'chat', promptSent: true
   })
   assert.equal(calls.length, 1)
   assert.equal(calls[0]![calls[0]!.indexOf('--prompt') + 1], prompt)
   assert.deepEqual(calls[0]!.slice(-3), ['--surface', 'chat', '--json'])
   assert.equal(host.callsOf('workspace.create').length, 0)
+  await worker.deactivate()
+})
+
+test('keeps a running agent when Orca cannot read its workspace back, and says if the card was not sent', async () => {
+  fakeTrello({ [`GET /cards/${ids.card}`]: { body: rawCard } })
+  cli.run = async () =>
+    JSON.stringify({
+      ok: true,
+      result: { launch: { worktreeId: 'r1::/x', outcome: { kind: 'structured' }, prompt: { outcome: 'not-delivered' } } }
+    })
+  const host = startHost()
+  const made = { id: 'w9', kind: 'worktree', name: 'renamed', path: '/x', branch: 'x', hostId: 'local' }
+  host.respond('workspace.list', { workspaces: [made], truncated: false })
+  const worker = await mountWorker(main, { host })
+  const { prompt } = await worker.request('card.get', { cardId: ids.card })
+  assert.deepEqual(await worker.request('card.start', { ...startInput, prompt, surface: 'chat' }), {
+    workspaceId: 'w9', existing: false, surface: 'chat', promptSent: false
+  })
+  const now = await worker.request('card.get', { cardId: ids.card })
+  assert.deepEqual([now.workspaceId, now.agentPending], ['w9', false])
+  await worker.deactivate()
+})
+
+test('runs only the command of the Orca it lives in, and knows whether it ran', async () => {
+  assert.equal(commandPath('darwin', '/A/Resources'), '/A/Resources/bin/orca')
+  assert.equal(commandPath('linux', '/a'), '/a/bin/orca-ide')
+  assert.equal(commandPath('win32', 'C:/a'), null)
+  assert.equal(commandPath('darwin', undefined), null)
+  assert.equal(await runCommand(null, []), null)
+  assert.equal(await runCommand('/no/such/command', []), null)
+  const text = 'a "b" $(c) `d`; e'
+  assert.equal(await runCommand('/bin/echo', [text]), `${text}\n`)
+  // It ran and died: what it did is unknown, so this is not "nothing was run".
+  assert.equal(await runCommand('/bin/sh', ['-c', 'kill -9 $$']), '')
+})
+
+test('does not unlink a card while its agent is being started', async () => {
+  fakeTrello({ [`GET /cards/${ids.card}`]: { body: rawCard } })
+  const worker = await mountWorker(main, { host: startHost() })
+  const { prompt } = await worker.request('card.get', { cardId: ids.card })
+  const started = worker.request('card.start', { ...startInput, prompt })
+  await assert.rejects(worker.request('card.unlink', { cardId: ids.card }), /being started/)
+  await started
+  assert.equal((await worker.request('card.get', { cardId: ids.card })).workspaceId, 'w1')
   await worker.deactivate()
 })
 
@@ -251,7 +296,7 @@ test('asks again about a launch Orca lost track of, and never starts it afresh',
   })
   const known = JSON.stringify({
     ok: true,
-    result: { worktree: { identity: { key: 'n1' } }, launch: { outcome: { kind: 'structured' } } }
+    result: { worktree: { identity: { key: 'n1' } }, launch: { outcome: { kind: 'structured' }, prompt: { outcome: 'journaled' } } }
   })
   for (const recovers of [true, false]) {
     const calls: string[][] = []

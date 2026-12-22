@@ -1,6 +1,6 @@
 import type { OrcaWorkerApi } from 'orca/worker'
 import './protocol'
-import { createWithChat, launchChat, UnknownOutcome, type Surface } from './chat'
+import { createWithChat, launchChat, UnknownOutcome, type Started } from './chat'
 import { cardPrompt, workspaceName } from './prompt'
 import { fail, requireId, requireToken, trello } from './trello'
 
@@ -18,7 +18,9 @@ type Link = { id: string; hostId: string }
 type Session = { token: string; member: { id: string; name: string } }
 
 export default function activate(orca: OrcaWorkerApi): void {
+  /** Cards being started, and the names of the workspaces being made for them. */
   const starting = new Set<string>()
+  const making = new Set<string>()
 
   /** Connect and disconnect run one after the other, whichever panels ask. */
   let turn: Promise<unknown> = Promise.resolve()
@@ -170,7 +172,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         orca.storage.get(pendingKey(cardId))
       ])
       if (linked && !pending) {
-        return { workspaceId: linked, existing: true, surface: null }
+        return { workspaceId: linked, existing: true, surface: null, promptSent: true }
       }
       const { card, token } = await asMember(async (now) => ({
         card: await trello.card(now.token, now.member.id, cardId),
@@ -189,7 +191,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       // Orca runs chats on this computer only.
       const link = linked ? ((await orca.storage.get(linkKey(cardId))) as Link) : null
       const hostId = link?.hostId ?? input.hostId ?? 'local'
-      const wantsChat = input.surface === 'chat' && hostId === 'local'
+      let wantsChat = input.surface === 'chat' && hostId === 'local'
       const save = async (id: string) => {
         await orca.storage.set(linkKey(cardId), { id, hostId } satisfies Link)
       }
@@ -211,11 +213,11 @@ export default function activate(orca: OrcaWorkerApi): void {
       }
 
       if (linked) {
-        let surface: Surface = 'terminal'
+        let started: Started = { surface: 'terminal', promptSent: true }
         try {
           const chat = wantsChat ? await launchChat(linked, input.agent, prompt) : null
           if (chat) {
-            surface = chat.surface
+            started = chat
           } else {
             await orca.host.call('agent.launch', { workspaceId: linked, agent: input.agent, prompt })
           }
@@ -223,7 +225,7 @@ export default function activate(orca: OrcaWorkerApi): void {
           throw await notStarted(error)
         }
         await orca.storage.delete(pendingKey(cardId))
-        return { workspaceId: linked, existing: false, surface }
+        return { workspaceId: linked, existing: false, ...started }
       }
 
       if (!input.projectId) {
@@ -236,6 +238,17 @@ export default function activate(orca: OrcaWorkerApi): void {
         (await orca.host.call('workspace.list')).workspaces.map((workspace) => workspace.id)
       )
       const name = workspaceName(card)
+      // Cards of two boards can share a number and title. One at a time, or a lost one could be
+      // taken for the other.
+      if (making.has(name)) {
+        throw fail('conflict', 'A workspace with this name is being created. Try again in a moment.')
+      }
+      if (wantsChat) {
+        // The command line names a project by id alone, which two hosts can share.
+        const { projects } = await orca.host.call('project.list')
+        wantsChat = projects.filter((project) => project.id === input.projectId).length < 2
+      }
+      making.add(name)
       // Written first, so storage that cannot save stops this before anything is created.
       await orca.storage.set(pendingKey(cardId), true)
       try {
@@ -244,9 +257,18 @@ export default function activate(orca: OrcaWorkerApi): void {
           ? await createWithChat({ projectId: input.projectId, name, agent: input.agent, prompt, baseBranch })
           : null
         if (chat) {
-          await save(chat.workspaceId)
+          const workspaceId =
+            chat.workspaceId ??
+            (await orca.host.call('workspace.list')).workspaces.find(
+              (workspace) => workspace.path === chat.path
+            )?.id
+          if (!workspaceId) {
+            throw new UnknownOutcome('Orca gave no clear answer.')
+          }
+          await save(workspaceId)
           await orca.storage.delete(pendingKey(cardId))
-          return { ...chat, existing: false }
+          const { surface, promptSent } = chat
+          return { workspaceId, existing: false, surface, promptSent }
         }
         const { workspaceId } = await orca.host.call('workspace.create', {
           projectId: input.projectId,
@@ -258,20 +280,22 @@ export default function activate(orca: OrcaWorkerApi): void {
         })
         await save(workspaceId)
         await orca.storage.delete(pendingKey(cardId))
-        return { workspaceId, existing: false, surface: 'terminal' as const }
+        return { workspaceId, existing: false, surface: 'terminal' as const, promptSent: true }
       } catch (error) {
         // The workspace can exist even so: Orca's error then names it. Only new ones count, so
         // another workspace is never taken for this card's.
         const message = String((error as Error).message)
         const now = await orca.host.call('workspace.list').catch(() => null)
         const added = (now?.workspaces ?? []).filter((workspace) => !before.has(workspace.id))
+        const alike = added.filter(
+          (workspace) =>
+            workspace.projectId === input.projectId &&
+            (workspace.hostId ?? 'local') === hostId &&
+            `${workspace.name} ${workspace.branch}`.includes(name)
+        )
         const made =
           added.find((workspace) => message.includes(workspace.id)) ??
-          added.find(
-            (workspace) =>
-              workspace.projectId === input.projectId &&
-              `${workspace.name} ${workspace.branch}`.includes(name)
-          )
+          (alike.length === 1 ? alike[0] : undefined)
         if (!made) {
           await orca.storage.delete(pendingKey(cardId))
           if (!now || now.truncated || error instanceof UnknownOutcome) {
@@ -284,6 +308,8 @@ export default function activate(orca: OrcaWorkerApi): void {
         }
         await save(made.id)
         throw await notStarted(error)
+      } finally {
+        making.delete(name)
       }
     } finally {
       starting.delete(cardId)
@@ -292,6 +318,9 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   orca.panels.handle('card.unlink', async (input) => {
     const cardId = requireId(input?.cardId, 'card')
+    if (starting.has(cardId)) {
+      throw fail('conflict', 'An agent is being started on this card. Try again in a moment.')
+    }
     await orca.storage.delete(linkKey(cardId))
     await orca.storage.delete(pendingKey(cardId))
     return { ok: true as const }

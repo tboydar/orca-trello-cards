@@ -58,7 +58,13 @@ declare module 'orca' {
       input: { cardId: string; projectId: string; hostId: string | null; agent: string; baseBranch?: string; prompt: string; surface: 'chat' | 'terminal' }
       /** `conflict` when the card changed after `prompt` was read. */
       /** `surface` is where the agent really started; null when it already had. */
-      output: { workspaceId: string; existing: boolean; surface: 'chat' | 'terminal' | null }
+      output: {
+        workspaceId: string
+        existing: boolean
+        surface: 'chat' | 'terminal' | null
+        /** False when the agent runs but may not have got the card text. */
+        promptSent: boolean
+      }
     }
     /** Forgets the card's workspace; the workspace itself stays. */
     'card.unlink': { input: { cardId: string }; output: { ok: true } }

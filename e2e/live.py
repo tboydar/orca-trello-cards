@@ -1,8 +1,8 @@
 """End to end, on your real Orca and Trello: presses the panel's own buttons, then checks Trello
-and, with --start, that the card has a workspace.
+and, with --start, that the card has a workspace with one agent, in a chat or terminal as asked.
 
   python3 e2e/live.py --board <board id> --title "..." --description-file task.md \
-      [--start --project <name> --agent claude --branch main]
+      [--start --project <name> --agent claude --surface chat --branch main]
 
 Needs macOS, the plugin loaded and connected, and Orca in Traditional Chinese or English. It hides Orca's
 window while it runs. It adds a card, and with --start a workspace and an agent; it deletes nothing.
@@ -14,8 +14,8 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 KEY = "local.trello-cards"
 OUT = ROOT / ".orca" / "e2e"
 WORDS = {
-    "zh": dict(board="看板", new="新增卡片", list="加入列表", title="標題", desc="說明", add="新增", move="列表", project="專案", agent="Agent", branch="起始 branch", start="開始工作"),
-    "en": dict(board="Board", new="New card", list="Add to list", title="Title", desc="Description", add="Add card", move="List", project="Project", agent="Agent", branch="Start from branch", start="Start agent"),
+    "zh": dict(board="看板", new="新增卡片", list="加入列表", title="標題", desc="說明", add="新增", move="列表", project="專案", agent="Agent", surface="開啟方式", branch="起始 branch", start="開始工作"),
+    "en": dict(board="Board", new="New card", list="Add to list", title="Title", desc="Description", add="Add card", move="List", project="Project", agent="Agent", surface="Open in", branch="Start from branch", start="Start agent"),
 }
 
 def orca(*args, timeout=60):
@@ -63,6 +63,7 @@ def main():
     p.add_argument("--description-file", required=True); p.add_argument("--lang", choices=WORDS, default="zh")
     p.add_argument("--start", action="store_true"); p.add_argument("--branch", default="")
     p.add_argument("--project"); p.add_argument("--agent", default="claude")
+    p.add_argument("--surface", choices=["chat", "terminal"], default="chat")
     a = p.parse_args()
     if a.start and not a.project:
         p.error("--start needs --project")
@@ -92,13 +93,18 @@ def main():
     if a.start:
         branch = [{"type": {"label": w["branch"]}, "text": a.branch}] if a.branch else []
         act("3-start", pick, open_card, {"select": {"label": w["project"]}, "value": f"{project[0]['hostId'] or ''}|{project[0]['id']}"},
-            {"select": {"label": w["agent"]}, "value": a.agent}, *branch, {"press": {"type": "Button", "text": w["start"]}})
+            {"select": {"label": w["agent"]}, "value": a.agent},
+            {"select": {"label": w["surface"]}, "value": a.surface}, *branch, {"press": {"type": "Button", "text": w["start"]}})
         workspace, until = None, time.time() + 45
         while not workspace and time.time() < until:
             now = worker("card.get", {"cardId": card})
             workspace = now["workspaceId"] if not now["agentPending"] else None
             time.sleep(2)
         check("the panel started a workspace and its agent for the card", bool(workspace))
+        rows = json.loads(subprocess.run(["orca", "worktree", "ps", "--json"], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=30).stdout)["result"]["worktrees"]
+        agents = next(r for r in rows if "identity:" + r["identity"]["key"] == workspace)["agents"]
+        chats = [x["address"].startswith("orca_session_id:") for x in agents]
+        check(f"exactly one agent runs, in a {a.surface}", chats == [a.surface == "chat"])
     print("card", card)
 
 try:

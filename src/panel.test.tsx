@@ -48,7 +48,7 @@ test('moves a card and starts an agent', async () => {
     requests: {
       ...base,
       'card.move': (input) => (sent.push(input), { ok: true as const }),
-      'card.start': (input) => (sent.push(input), { workspaceId: 'w1', existing: false, surface: 'chat' })
+      'card.start': (input) => (sent.push(input), { workspaceId: 'w1', existing: false, surface: 'chat', promptSent: true })
     }
   })
   const shown = await mount(panel, { host })
@@ -187,7 +187,7 @@ test('an agent that did not start can be retried in its workspace, without a pro
       // The second start must work with no project to choose.
       'projects.list': () => ({ projects: pending ? [] : projects, truncated: false }),
       'card.start': () => {
-        if (pending) return { workspaceId: 'w1', existing: false, surface: 'chat' }
+        if (pending) return { workspaceId: 'w1', existing: false, surface: 'chat', promptSent: true }
         pending = true
         throw hostError('action_failed', 'The workspace is ready, but the agent did not start.\nclaude: not found')
       }

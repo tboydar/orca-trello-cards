@@ -117,6 +117,10 @@ const zh: Record<string, string> = {
   Terminal: '終端機',
   'Orca could not confirm that the agent started. Open the workspace to check.':
     'Orca 無法確認 agent 是否已啟動。請先開啟工作區查看。',
+  'The agent started, but may not have received the card. Open the workspace to check.':
+    'agent 已啟動，但可能沒有收到卡片內容。請開啟工作區查看。',
+  'A workspace with this name is being created. Try again in a moment.': '同名的工作區正在建立，請稍後再試。',
+  'An agent is being started on this card. Try again in a moment.': '這張卡片正在啟動 agent，請稍後再試。',
   'Orca gave no clear answer.': 'Orca 沒有明確回應。',
   'A branch or agent name cannot start with a dash.': 'branch 或 agent 名稱不能以「-」開頭。',
   'That does not look like a Trello token. Copy the whole token.':

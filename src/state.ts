@@ -253,7 +253,7 @@ export const startAgent = () =>
       current.agentPending || !project
         ? { projectId: '', hostId: null }
         : { projectId: project.id, hostId: project.hostId, baseBranch: read(baseBranch) }
-    const { workspaceId, existing, surface: opened } = await plugin.request(
+    const { workspaceId, existing, surface: opened, promptSent } = await plugin.request(
       'card.start',
       { prompt: current.prompt, cardId: current.id, ...target, agent: read(agent), surface: read(surface) },
       // Creating a worktree also runs the project's setup.
@@ -269,6 +269,8 @@ export const startAgent = () =>
     const wanted = read(surface)
     if (existing) {
       tell('This card already has a workspace.')
+    } else if (!promptSent) {
+      tell('The agent started, but may not have received the card. Open the workspace to check.', 'warning')
     } else if (opened === 'chat') {
       tell('Agent started in a chat.')
     } else if (wanted === 'chat') {

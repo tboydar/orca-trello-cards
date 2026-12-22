@@ -11,11 +11,13 @@ type Reply = {
   }
   result?: {
     worktree?: { identity?: { key?: string } }
-    launch?: { outcome?: { kind?: string } }
-    outcome?: { kind?: string }
-  }
+    launch?: Launch
+  } & Launch
 }
+type Launch = { worktreeId?: string; outcome?: { kind?: string }; prompt?: { outcome?: string } }
 export type Surface = 'chat' | 'terminal'
+/** `promptSent` is false when Orca could not hand the card text over, or cannot tell. */
+export type Started = { surface: Surface; promptSent: boolean }
 
 /** Refused before Orca made or started anything, so another way may be tried. */
 const NOT_BEGUN = ['agent_launch_surface_unavailable', 'incompatible_runtime', 'invalid_argument']
@@ -26,41 +28,41 @@ const ASK_AGAIN = 3
 /** Thrown when the agent may be running, so nobody may start it afresh. */
 export class UnknownOutcome extends Error {}
 
-/** On Linux `orca` is a screen reader; Orca's own command there is `orca-ide`. */
-function commands(): string[] {
-  if (process.platform === 'linux') {
-    return ['orca-ide']
+/**
+ * The command inside the Orca that runs this worker. PATH is not searched: another `orca` can come
+ * first there, and on Linux that name is a screen reader. None on Windows, where Orca's command is a
+ * batch file, which cannot be given card text safely.
+ */
+export function commandPath(platform: string, resources: string | undefined): string | null {
+  if (!resources || (platform !== 'darwin' && platform !== 'linux')) {
+    return null
   }
-  return process.platform === 'darwin'
-    ? ['orca', '/usr/local/bin/orca', '/opt/homebrew/bin/orca', '/Applications/Orca.app/Contents/Resources/bin/orca']
-    : ['orca']
+  return `${resources}/bin/${platform === 'linux' ? 'orca-ide' : 'orca'}`
 }
 
-/** Never through a shell: the arguments hold card text. Null when the command cannot be run. */
-async function runOrca(args: string[]): Promise<string | null> {
-  const { execFile } = await import('node:child_process')
-  for (const command of commands()) {
-    const out = await new Promise<string | null>((resolve) => {
-      try {
-        execFile(command, args, { maxBuffer: 16 * 1024 * 1024, windowsHide: true }, (error, stdout) =>
-          resolve(typeof (error as { code?: unknown } | null)?.code === 'string' ? null : stdout)
-        )
-      } catch {
-        // Windows refuses to run a .cmd file without a shell.
-        resolve(null)
-      }
-    })
-    if (out !== null) {
-      return out
-    }
+/** Never through a shell: the arguments hold card text. Null only when nothing was run. */
+export async function runCommand(command: string | null, args: string[]): Promise<string | null> {
+  if (!command) {
+    return null
   }
-  return null
+  const { execFile } = await import('node:child_process')
+  return new Promise((resolve) => {
+    const child = execFile(command, args, { maxBuffer: 16 * 1024 * 1024 }, (_error, stdout) =>
+      // Without a process id it never ran. Anything after that may have had effects.
+      resolve(child.pid === undefined ? null : stdout)
+    )
+  })
 }
 
 /** Replaced in tests. */
-export const cli = { run: runOrca }
+export const cli = {
+  run: (args: string[]) => runCommand(commandPath(process.platform, process.resourcesPath), args)
+}
 
-const surfaceOf = (kind: string | undefined): Surface => (kind === 'terminal' ? 'terminal' : 'chat')
+const startedBy = (launch: Launch | undefined): Started => ({
+  surface: launch?.outcome?.kind === 'terminal' ? 'terminal' : 'chat',
+  promptSent: ['journaled', 'handed-to-terminal'].includes(launch?.prompt?.outcome ?? '')
+})
 
 function parse(out: string): Reply {
   try {
@@ -121,7 +123,7 @@ export async function createWithChat(input: {
   agent: string
   prompt: string
   baseBranch?: string
-}): Promise<{ workspaceId: string; surface: Surface } | null> {
+}): Promise<(Started & { workspaceId: string | null; path: string }) | null> {
   const result = await ask([
     'worktree', 'create', '--no-parent',
     '--repo', `id:${input.projectId}`,
@@ -134,19 +136,21 @@ export async function createWithChat(input: {
     return null
   }
   const key = result.worktree?.identity?.key
-  if (!key) {
+  // The agent can be running while Orca could not read the workspace back; its path still names it.
+  const path = result.launch?.worktreeId?.split('::').slice(1).join('::') ?? ''
+  if (!key && !path) {
     throw new UnknownOutcome('Orca gave no clear answer.')
   }
-  return { workspaceId: `identity:${key}`, surface: surfaceOf(result.launch?.outcome?.kind) }
+  return { ...startedBy(result.launch), workspaceId: key ? `identity:${key}` : null, path }
 }
 
 export async function launchChat(
   workspaceId: string,
   agent: string,
   prompt: string
-): Promise<{ surface: Surface } | null> {
+): Promise<Started | null> {
   const result = await ask([
     'agent', 'launch', '--worktree', workspaceId, '--agent', plain(agent), '--prompt', prompt
   ])
-  return result ? { surface: surfaceOf((result.outcome ?? result.launch?.outcome)?.kind) } : null
+  return result ? startedBy(result.outcome ? result : result.launch) : null
 }
