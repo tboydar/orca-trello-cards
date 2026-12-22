@@ -6,7 +6,7 @@ import { BoardScreen } from './board-screen'
 import { CardScreen } from './card-screen'
 import { t } from './i18n'
 import {
-  authorize, busy, card, connect, disconnect, error, notice, refresh, session, start, tokenDraft
+  authorize, busy, card, connect, disconnect, error, leaving, notice, refresh, session, start, tokenDraft
 } from './state'
 
 export function setup(): void {
@@ -80,14 +80,29 @@ export default function Panel() {
                 label={t('Disconnect {name}', { name: now.name ?? 'Trello' })}
                 variant="ghost"
                 disabled={working !== null}
-                onPress={disconnect}
+                onPress={() => set(leaving, !read(leaving))}
               />
             </>
           ) : null}
         </Row>
       </Row>
       {failure ? <Callout tone="danger">{failure}</Callout> : null}
-      {message ? <Callout tone="success">{message}</Callout> : null}
+      {message ? <Callout tone={message.tone}>{message.text}</Callout> : null}
+      {now?.connected && read(leaving) ? (
+        <Box background="card" border radius="md" padding="md" gap="sm">
+          <Text size="sm">
+            {t('Disconnect from Trello? The token is deleted and revoked, so you need a new one to connect again.')}
+          </Text>
+          <Row gap="xs">
+            <Button size="sm" tone="danger" disabled={working !== null} onPress={disconnect}>
+              {t('Disconnect')}
+            </Button>
+            <Button size="sm" variant="ghost" onPress={() => set(leaving, false)}>
+              {t('Cancel')}
+            </Button>
+          </Row>
+        </Box>
+      ) : null}
       {now === null ? (
         failure ? <Button onPress={start}>{t('Try again')}</Button> : null
       ) : !now.connected ? (

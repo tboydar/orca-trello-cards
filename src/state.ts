@@ -29,7 +29,11 @@ export const search = atom('')
 export const onlyMine = atom('onlyMine', false, { persist: 'plugin' })
 export const busy = atom<string | null>(null)
 export const error = atom<string | null>(null)
-export const notice = atom<string | null>(null)
+export const notice = atom<{ text: string; tone: 'success' | 'warning' } | null>(null)
+/** True while the panel asks whether to disconnect. */
+export const leaving = atom(false)
+const tell = (text: string, tone: 'success' | 'warning' = 'success') =>
+  set(notice, { text: t(text), tone })
 
 export const keyOf = (project: Project) => `${project.hostId ?? ''}|${project.id}`
 
@@ -48,6 +52,7 @@ function forgetAccount(): void {
   set(boards, [])
   set(board, null)
   set(card, null)
+  set(notice, null)
   set(search, '')
   set(newCard, { listId: '', name: '', description: '' })
 }
@@ -69,7 +74,11 @@ async function run(label: string, action: () => Promise<void>): Promise<boolean>
     const [first, ...rest] = (failure.message || 'Something went wrong.').split('\n')
     set(error, [t(first!), ...rest].join('\n'))
     if (failure.code === 'consent_required') {
-      forgetAccount()
+      // Orca uses this code too, so only a session that is really gone signs out.
+      const now = await plugin.request('session.get').catch(() => null)
+      if (now && !now.connected) {
+        forgetAccount()
+      }
     }
     return false
   } finally {
@@ -124,16 +133,17 @@ export const connect = () =>
 
 export const disconnect = () =>
   run('Disconnecting', async () => {
+    set(leaving, false)
     const { revoked } = await plugin.request('session.disconnect')
     forgetAccount()
-    set(
-      notice,
-      t(
-        revoked
-          ? 'Disconnected from Trello.'
-          : 'Token removed from this computer, but Trello could not be told. Revoke it in your Trello account settings.'
+    if (revoked) {
+      tell('Disconnected from Trello.')
+    } else {
+      tell(
+        'Token removed from this computer, but Trello could not be told. Revoke it in your Trello account settings.',
+        'warning'
       )
-    )
+    }
   })
 
 export const refresh = () =>
@@ -155,6 +165,8 @@ async function fetchProjects(): Promise<void> {
   set(moreProjects, truncated)
   if (!found.some((project) => keyOf(project) === read(projectKey))) {
     set(projectKey, found[0] ? keyOf(found[0]) : '')
+    // A branch of the old project means nothing in this one.
+    set(baseBranch, '')
   }
 }
 
@@ -191,7 +203,7 @@ export const createCard = async () => {
   if (!listId) {
     return
   }
-  const created = await run('Adding card', async () => {
+  await run('Adding card', async () => {
     await plugin.request('card.create', { ...draft, listId })
     // Keeps what was typed while the card was being added.
     update(newCard, (now) => ({
@@ -199,11 +211,10 @@ export const createCard = async () => {
       name: now.name === draft.name ? '' : now.name,
       description: now.description === draft.description ? '' : now.description
     }))
+    // Said even when the board then fails to load, so nobody adds the card twice.
+    tell('Card added.')
     await fetchBoard()
   })
-  if (created) {
-    set(notice, t('Card added.'))
-  }
 }
 
 export function closeCard(): void {
@@ -231,15 +242,20 @@ export const moveCard = (listId: string) =>
   })
 
 export const startAgent = () =>
-  run('Creating workspace', async () => {
+  run(read(card)?.agentPending ? 'Starting agent' : 'Creating workspace', async () => {
     const current = read(card)
     const project = read(projects).find((item) => keyOf(item) === read(projectKey))
     if (!current || (!project && !current.agentPending)) {
       return
     }
+    // No project is on screen for a workspace that is already there, so none is sent.
+    const target =
+      current.agentPending || !project
+        ? { projectId: '', hostId: null }
+        : { projectId: project.id, hostId: project.hostId, baseBranch: read(baseBranch) }
     const { workspaceId, existing, surface: opened } = await plugin.request(
       'card.start',
-      { prompt: current.prompt, cardId: current.id, projectId: project?.id ?? '', hostId: project?.hostId ?? null, agent: read(agent), baseBranch: read(baseBranch), surface: read(surface) },
+      { prompt: current.prompt, cardId: current.id, ...target, agent: read(agent), surface: read(surface) },
       // Creating a worktree also runs the project's setup.
       { timeoutMs: 120_000 }
     ).catch(async (failure: { code?: string }) => {
@@ -250,26 +266,26 @@ export const startAgent = () =>
         : failure
     })
     changeCard(current.id, (now) => ({ ...now, workspaceId, agentPending: false }))
-    set(
-      notice,
-      t(
-        existing
-          ? 'This card already has a workspace.'
-          : opened === 'chat'
-            ? 'Agent started in a chat.'
-            : read(surface) === 'chat'
-              ? 'A chat could not be opened here, so the agent started in a terminal.'
-              : 'Agent started in a terminal.'
-      )
-    )
+    const wanted = read(surface)
+    if (existing) {
+      tell('This card already has a workspace.')
+    } else if (opened === 'chat') {
+      tell('Agent started in a chat.')
+    } else if (wanted === 'chat') {
+      tell('A chat could not be opened here, so the agent started in a terminal.', 'warning')
+    } else {
+      tell('Agent started in a terminal.')
+    }
   })
 
 export const openWorkspace = () =>
   run('Opening workspace', async () => {
     const workspaceId = read(card)?.workspaceId
     if (workspaceId) {
-      set(openFailed, true)
-      await plugin.request('workspace.open', { workspaceId })
+      await plugin.request('workspace.open', { workspaceId }).catch((failure) => {
+        set(openFailed, true)
+        throw failure
+      })
       set(openFailed, false)
     }
   })

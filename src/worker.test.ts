@@ -173,9 +173,10 @@ test('an agent that fails to start is retried in the same workspace', async () =
   assert.deepEqual([now.workspaceId, now.agentPending], ['w1', true])
   await assert.rejects(worker.request('card.start', { ...startInput, prompt }), /did not start.*\n.*no such agent/)
   broken = false
-  await worker.request('card.start', { ...startInput, prompt })
+  await worker.request('card.start', { ...startInput, projectId: '', prompt })
   assert.equal(host.callsOf('workspace.create').length, 1)
-  assert.equal((await worker.request('card.get', { cardId: ids.card })).workspaceId, 'w1')
+  const after = await worker.request('card.get', { cardId: ids.card })
+  assert.deepEqual([after.workspaceId, after.agentPending], ['w1', false])
   await worker.deactivate()
 })
 
@@ -242,6 +243,45 @@ test('falls back to a terminal only when no chat was begun', async () => {
   }
 })
 
+test('asks again about a launch Orca lost track of, and never starts it afresh', async () => {
+  fakeTrello({ [`GET /cards/${ids.card}`]: { body: rawCard } })
+  const unknown = JSON.stringify({
+    ok: false,
+    error: { code: 'agent_session_operation_unknown', message: 'Unknown.', data: { operationId: 'op1', cause: 'timed out' } }
+  })
+  const known = JSON.stringify({
+    ok: true,
+    result: { worktree: { identity: { key: 'n1' } }, launch: { outcome: { kind: 'structured' } } }
+  })
+  for (const recovers of [true, false]) {
+    const calls: string[][] = []
+    const host = startHost()
+    cli.run = async (args) => {
+      calls.push(args)
+      if (calls.length === 1) {
+        // The workspace is there, whatever became of the agent.
+        const made = { id: 'w9', kind: 'worktree', name: 'trello-12-fix-login-redirect', path: '/x', branch: 'x', hostId: 'local', projectId: 'p1' }
+        host.respond('workspace.list', { workspaces: [made], truncated: false })
+      }
+      return recovers && calls.length > 1 ? known : unknown
+    }
+    const worker = await mountWorker(main, { host })
+    const { prompt } = await worker.request('card.get', { cardId: ids.card })
+    const started = worker.request('card.start', { ...startInput, prompt, surface: 'chat' })
+    if (recovers) {
+      assert.equal((await started).surface, 'chat')
+    } else {
+      await assert.rejects(started, /could not confirm.*\n.*timed out/)
+      const now = await worker.request('card.get', { cardId: ids.card })
+      assert.deepEqual([now.workspaceId, now.agentPending], ['w9', false])
+    }
+    assert.ok(calls.length > 1)
+    assert.ok(calls.slice(1).every((args) => args.slice(-2).join(' ') === '--retry-launch op1'))
+    assert.equal(host.callsOf('agent.launch').length, 0)
+    await worker.deactivate()
+  }
+})
+
 test('never opens a chat for another host, and refuses a branch that looks like a flag', async () => {
   fakeTrello({ [`GET /cards/${ids.card}`]: { body: rawCard } })
   let ran = 0
@@ -255,6 +295,57 @@ test('never opens a chat for another host, and refuses a branch that looks like 
   await assert.rejects(worker.request('card.start', { ...chat, baseBranch: '--run-hooks' }), /dash/)
   assert.equal((await worker.request('card.start', { ...chat, hostId: 'ssh:box' })).surface, 'terminal')
   assert.equal(ran, 0)
+  await worker.deactivate()
+})
+
+test('a retry on another host stays in a terminal', async () => {
+  fakeTrello({ [`GET /cards/${ids.card}`]: { body: rawCard } })
+  cli.run = async () => assert.fail('no chat on another host')
+  const host = mockHost({
+    ...signedIn(),
+    storage: { [`workspace.${ids.card}`]: { id: 'w9', hostId: 'ssh:box' }, [`pending.${ids.card}`]: true },
+    results: { 'workspace.list': { workspaces: [], truncated: false }, 'agent.launch': { terminalId: 't1' } }
+  })
+  const worker = await mountWorker(main, { host })
+  const { prompt } = await worker.request('card.get', { cardId: ids.card })
+  const again = { ...startInput, projectId: '', hostId: null, prompt, surface: 'chat' as const }
+  assert.equal((await worker.request('card.start', again)).surface, 'terminal')
+  await worker.deactivate()
+})
+
+test('a pending workspace that is gone never sends the card to another project', async () => {
+  fakeTrello({ [`GET /cards/${ids.card}`]: { body: rawCard } })
+  const host = mockHost({
+    ...signedIn(),
+    storage: { [`workspace.${ids.card}`]: { id: 'gone', hostId: 'local' }, [`pending.${ids.card}`]: true },
+    results: { 'workspace.list': { workspaces: [], truncated: false } }
+  })
+  const worker = await mountWorker(main, { host })
+  const { prompt } = await worker.request('card.get', { cardId: ids.card })
+  await assert.rejects(worker.request('card.start', { ...startInput, projectId: '', prompt }), /workspace is gone/)
+  assert.deepEqual(host.data().storage, {})
+  await worker.deactivate()
+})
+
+test('forgets a token Trello refuses, and no other', async () => {
+  fakeTrello({ 'GET /members/me/boards': { status: 401, body: 'invalid token' } })
+  const host = mockHost(signedIn())
+  const worker = await mountWorker(main, { host })
+  await assert.rejects(worker.request('boards.list'), /no longer accepts/)
+  assert.equal((await worker.request('session.get')).connected, false)
+  await worker.deactivate()
+  fakeTrello({ 'GET /members/me/boards': { status: 500, body: '' } })
+  const other = await mountWorker(main, { host: mockHost(signedIn()) })
+  await assert.rejects(other.request('boards.list'))
+  assert.equal((await other.request('session.get')).connected, true)
+  await other.deactivate()
+})
+
+test('an answer that breaks off warns that the card may have been added', async () => {
+  deps.fetch = async () =>
+    new Response(new ReadableStream({ start: (body) => body.error(new TypeError('terminated')) }))
+  const worker = await mountWorker(main, { host: mockHost(signedIn()) })
+  await assert.rejects(worker.request('card.create', { listId: ids.todo, name: 'x', description: '' }), /Refresh to see/)
   await worker.deactivate()
 })
 

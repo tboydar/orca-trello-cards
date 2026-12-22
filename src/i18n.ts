@@ -96,7 +96,14 @@ const zh: Record<string, string> = {
   'Orca has more projects than are listed here.': 'Orca 還有其他專案沒有列在這裡。',
   'Trello answered with an error.': 'Trello 回傳錯誤。',
   'Choose an agent.': '請選擇 agent。',
-  'Choose a project.': '請選擇專案。',
+  'The workspace is gone. Choose a project to start again.': '工作區已經不在了。請選擇專案，再重新開始。',
+  'Starting agent': '正在啟動 agent',
+  'No lists on this board': '這個看板沒有列表',
+  'Add a list in Trello, then refresh.': '請先在 Trello 新增列表，再重新整理。',
+  'Disconnect from Trello? The token is deleted and revoked, so you need a new one to connect again.':
+    '要中斷 Trello 連線嗎？token 會被刪除並撤銷，之後要重新取得才能再連線。',
+  Disconnect: '中斷連線',
+  Cancel: '取消',
   'Some items are left out. See the whole card in Trello.':
     '內容太多，有些項目沒有顯示。完整內容請到 Trello 查看。',
   'Files open in your browser, where you may need to sign in to Trello.':
@@ -108,6 +115,8 @@ const zh: Record<string, string> = {
   'Open in': '開啟方式',
   Chat: '對話',
   Terminal: '終端機',
+  'Orca could not confirm that the agent started. Open the workspace to check.':
+    'Orca 無法確認 agent 是否已啟動。請先開啟工作區查看。',
   'Orca gave no clear answer.': 'Orca 沒有明確回應。',
   'A branch or agent name cannot start with a dash.': 'branch 或 agent 名稱不能以「-」開頭。',
   'That does not look like a Trello token. Copy the whole token.':

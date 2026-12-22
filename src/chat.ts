@@ -4,7 +4,11 @@ import { fail } from './trello'
 
 type Reply = {
   ok: boolean
-  error?: { code?: string; message?: string }
+  error?: {
+    code?: string
+    message?: string
+    data?: { operationId?: string; cause?: string }
+  }
   result?: {
     worktree?: { identity?: { key?: string } }
     launch?: { outcome?: { kind?: string } }
@@ -14,7 +18,13 @@ type Reply = {
 export type Surface = 'chat' | 'terminal'
 
 /** Refused before Orca made or started anything, so another way may be tried. */
-const NOT_BEGUN = ['agent_launch_surface_unavailable', 'invalid_argument']
+const NOT_BEGUN = ['agent_launch_surface_unavailable', 'incompatible_runtime', 'invalid_argument']
+/** Orca lost track of the launch: the agent may well be running. */
+const UNKNOWN = 'agent_session_operation_unknown'
+const ASK_AGAIN = 3
+
+/** Thrown when the agent may be running, so nobody may start it afresh. */
+export class UnknownOutcome extends Error {}
 
 /** On Linux `orca` is a screen reader; Orca's own command there is `orca-ide`. */
 function commands(): string[] {
@@ -52,17 +62,41 @@ export const cli = { run: runOrca }
 
 const surfaceOf = (kind: string | undefined): Surface => (kind === 'terminal' ? 'terminal' : 'chat')
 
+function parse(out: string): Reply {
+  try {
+    return JSON.parse(out) as Reply
+  } catch {
+    // It ran, so what it did is unknown.
+    throw new UnknownOutcome('Orca gave no clear answer.')
+  }
+}
+
 /** Null when a chat cannot be started this way and nothing was begun. */
 async function ask(args: string[]): Promise<NonNullable<Reply['result']> | null> {
-  const out = await cli.run([...args, '--surface', 'chat', '--json'])
+  const command = [...args, '--surface', 'chat', '--json']
+  const out = await cli.run(command)
   if (out === null) {
     return null
   }
-  let reply: Reply
-  try {
-    reply = JSON.parse(out) as Reply
-  } catch {
-    throw fail('action_failed', 'Orca gave no clear answer.')
+  let reply = parse(out)
+  // The same command with the operation's id asks about that launch and never starts another.
+  for (let n = 0; n < ASK_AGAIN && reply.error?.code === UNKNOWN; n += 1) {
+    const { operationId, cause } = reply.error.data ?? {}
+    if (!operationId) {
+      break
+    }
+    const again = await cli.run([...command, '--retry-launch', operationId])
+    if (again === null) {
+      break
+    }
+    const next = parse(again)
+    if (!next.ok && next.error?.code !== UNKNOWN) {
+      throw new UnknownOutcome(next.error?.message ?? cause)
+    }
+    reply = next.ok || next.error?.data?.operationId ? next : reply
+  }
+  if (reply.error?.code === UNKNOWN) {
+    throw new UnknownOutcome(reply.error.data?.cause ?? reply.error.message)
   }
   if (reply.ok) {
     return reply.result ?? {}
@@ -101,7 +135,7 @@ export async function createWithChat(input: {
   }
   const key = result.worktree?.identity?.key
   if (!key) {
-    throw fail('action_failed', 'Orca gave no clear answer.')
+    throw new UnknownOutcome('Orca gave no clear answer.')
   }
   return { workspaceId: `identity:${key}`, surface: surfaceOf(result.launch?.outcome?.kind) }
 }

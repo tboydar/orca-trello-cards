@@ -83,7 +83,14 @@ async function call<T>(token: string, method: string, path: string, body?: objec
     throw fail('unavailable', 'Could not reach Trello. Check your connection and try again.')
   }
   if (response.ok) {
-    return (await response.json()) as T
+    try {
+      return (await response.json()) as T
+    } catch (error) {
+      // The connection can drop, or something in between can answer with a page of its own.
+      throw error instanceof SyntaxError
+        ? fail('action_failed', 'Trello answered with an error.')
+        : fail('unavailable', 'Could not reach Trello. Check your connection and try again.')
+    }
   }
   const detail = (await response.text().catch(() => '')).toLowerCase()
   const tokenGone = /(invalid|expired) (app )?token/.test(detail)

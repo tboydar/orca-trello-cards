@@ -1,6 +1,6 @@
 import type { OrcaWorkerApi } from 'orca/worker'
 import './protocol'
-import { createWithChat, launchChat, type Surface } from './chat'
+import { createWithChat, launchChat, UnknownOutcome, type Surface } from './chat'
 import { cardPrompt, workspaceName } from './prompt'
 import { fail, requireId, requireToken, trello } from './trello'
 
@@ -39,6 +39,24 @@ export default function activate(orca: OrcaWorkerApi): void {
       throw fail('consent_required', 'Connect your Trello account first.')
     }
     return now
+  }
+
+  /** Asks Trello as the connected member, and forgets a token Trello no longer accepts. */
+  async function asMember<T>(work: (now: Session) => Promise<T>): Promise<T> {
+    const now = await session()
+    try {
+      return await work(now)
+    } catch (error) {
+      if (error instanceof Error && 'tokenGone' in error) {
+        await inTurn(async () => {
+          // Someone may have connected again meanwhile.
+          if ((await readSession())?.token === now.token) {
+            await orca.secrets.delete(SESSION)
+          }
+        })
+      }
+      throw error
+    }
   }
 
   async function linkedWorkspace(cardId: string): Promise<string | null> {
@@ -86,19 +104,17 @@ export default function activate(orca: OrcaWorkerApi): void {
     })
   )
 
-  orca.panels.handle('boards.list', async () => trello.boards((await session()).token))
+  orca.panels.handle('boards.list', () => asMember(({ token }) => trello.boards(token)))
 
-  orca.panels.handle('board.get', async (input) => {
+  orca.panels.handle('board.get', (input) => {
     const boardId = requireId(input?.boardId, 'board')
-    const { token, member } = await session()
-    return trello.board(token, member.id, boardId)
+    return asMember(({ token, member }) => trello.board(token, member.id, boardId))
   })
 
   orca.panels.handle('card.get', async (input) => {
     const cardId = requireId(input?.cardId, 'card')
-    const { token, member } = await session()
     const [card, linked, pending] = await Promise.all([
-      trello.card(token, member.id, cardId),
+      asMember(({ token, member }) => trello.card(token, member.id, cardId)),
       linkedWorkspace(cardId),
       orca.storage.get(pendingKey(cardId))
     ])
@@ -113,7 +129,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('card.move', async (input) => {
     const cardId = requireId(input?.cardId, 'card')
     const listId = requireId(input?.listId, 'list')
-    await trello.move((await session()).token, cardId, listId)
+    await asMember(({ token }) => trello.move(token, cardId, listId))
     return { ok: true as const }
   })
 
@@ -123,11 +139,8 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (!name) {
       throw fail('invalid_params', 'Give the card a title.')
     }
-    const { id } = await trello.create(
-      (await session()).token,
-      listId,
-      name,
-      input.description?.trim() ?? ''
+    const { id } = await asMember(({ token }) =>
+      trello.create(token, listId, name, input.description?.trim() ?? '')
     )
     return { cardId: id }
   })
@@ -159,8 +172,10 @@ export default function activate(orca: OrcaWorkerApi): void {
       if (linked && !pending) {
         return { workspaceId: linked, existing: true, surface: null }
       }
-      const { token, member } = await session()
-      const card = await trello.card(token, member.id, cardId)
+      const { card, token } = await asMember(async (now) => ({
+        card: await trello.card(now.token, now.member.id, cardId),
+        token: now.token
+      }))
       const prompt = cardPrompt(card)
       if (prompt !== input.prompt) {
         throw fail('conflict', 'This card changed after you opened it. Read it again, then start.')
@@ -172,13 +187,23 @@ export default function activate(orca: OrcaWorkerApi): void {
         throw fail('cancelled', 'The panel closed, so no agent was started.')
       }
       // Orca runs chats on this computer only.
-      const wantsChat = input.surface === 'chat' && (input.hostId ?? 'local') === 'local'
+      const link = linked ? ((await orca.storage.get(linkKey(cardId))) as Link) : null
+      const hostId = link?.hostId ?? input.hostId ?? 'local'
+      const wantsChat = input.surface === 'chat' && hostId === 'local'
       const save = async (id: string) => {
-        const link: Link = { id, hostId: input.hostId ?? 'local' }
-        await orca.storage.set(linkKey(cardId), link)
+        await orca.storage.set(linkKey(cardId), { id, hostId } satisfies Link)
       }
-      const notStarted = (error: unknown) => {
-        orca.log(`The agent did not start: ${(error as Error).message}`)
+      /** Settles what the card remembers after a failed start, and says what to do. */
+      const notStarted = async (error: unknown) => {
+        orca.log(`The agent did not start cleanly: ${(error as Error).message}`)
+        if (error instanceof UnknownOutcome) {
+          // Offering another start could run the card twice, so the card counts as started.
+          await orca.storage.delete(pendingKey(cardId))
+          return fail(
+            'action_failed',
+            `Orca could not confirm that the agent started. Open the workspace to check.\n${error.message.slice(0, 300)}`
+          )
+        }
         return fail(
           'action_failed',
           `The workspace is ready, but the agent did not start.\n${(error as Error).message.slice(0, 300)}`
@@ -195,14 +220,17 @@ export default function activate(orca: OrcaWorkerApi): void {
             await orca.host.call('agent.launch', { workspaceId: linked, agent: input.agent, prompt })
           }
         } catch (error) {
-          throw notStarted(error)
+          throw await notStarted(error)
         }
         await orca.storage.delete(pendingKey(cardId))
         return { workspaceId: linked, existing: false, surface }
       }
 
       if (!input.projectId) {
-        throw fail('invalid_params', 'Choose a project.')
+        // The panel names no project for a workspace it thinks is there.
+        await orca.storage.delete(linkKey(cardId))
+        await orca.storage.delete(pendingKey(cardId))
+        throw fail('invalid_params', 'The workspace is gone. Choose a project to start again.')
       }
       const before = new Set(
         (await orca.host.call('workspace.list')).workspaces.map((workspace) => workspace.id)
@@ -246,7 +274,7 @@ export default function activate(orca: OrcaWorkerApi): void {
           )
         if (!made) {
           await orca.storage.delete(pendingKey(cardId))
-          if (!now || now.truncated) {
+          if (!now || now.truncated || error instanceof UnknownOutcome) {
             throw fail(
               'action_failed',
               `A workspace may have been created. Look in Orca's sidebar before you start again.\n${message.slice(0, 300)}`
@@ -255,7 +283,7 @@ export default function activate(orca: OrcaWorkerApi): void {
           throw error
         }
         await save(made.id)
-        throw notStarted(error)
+        throw await notStarted(error)
       }
     } finally {
       starting.delete(cardId)

@@ -100,10 +100,13 @@ test('a failed move keeps the card where it was and says why', async () => {
 })
 
 test('a rejected token returns to the connect screen', async () => {
+  let connected = true
   const host = mockHost({
     requests: {
       ...base,
+      'session.get': () => ({ connected, name: 'Sam Lee', canStoreToken: true }),
       'boards.list': () => {
+        connected = false
         throw hostError('consent_required', 'Trello no longer accepts this connection. Connect again.')
       }
     }
@@ -119,6 +122,7 @@ test('a lost connection leaves nothing of the old account', async () => {
   const host = mockHost({
     requests: {
       ...base,
+      'session.get': () => ({ connected: !gone, name: 'Sam Lee', canStoreToken: true }),
       'boards.list': () => {
         if (gone) throw hostError('consent_required', 'Trello no longer accepts this connection. Connect again.')
         return boards
@@ -180,6 +184,8 @@ test('an agent that did not start can be retried in its workspace, without a pro
     requests: {
       ...base,
       'card.get': () => ({ ...detail, workspaceId: pending ? 'w1' : null, agentPending: pending }),
+      // The second start must work with no project to choose.
+      'projects.list': () => ({ projects: pending ? [] : projects, truncated: false }),
       'card.start': () => {
         if (pending) return { workspaceId: 'w1', existing: false, surface: 'chat' }
         pending = true
@@ -211,6 +217,36 @@ test('failing to load boards does not claim there are none', async () => {
   const shown = await mount(panel, { host })
   assert.equal(shown.find({ type: 'EmptyState' }), null)
   assert.ok(shown.find({ type: 'IconButton', label: 'Refresh' }))
+  await shown.unmount()
+})
+
+test('a refusal from Orca itself does not sign out of Trello', async () => {
+  const host = mockHost({
+    requests: {
+      ...base,
+      'card.start': () => {
+        throw hostError('consent_required', 'Orca needs approval.')
+      }
+    }
+  })
+  const shown = await mount(panel, { host })
+  await shown.press({ type: 'ListItem', label: 'Fix login redirect' })
+  await shown.press({ type: 'Button', text: 'Start agent' })
+  assert.ok(shown.find({ text: 'Orca needs approval.' }))
+  assert.ok(shown.find({ type: 'Button', text: 'Back to board' }))
+  await shown.unmount()
+})
+
+test('disconnecting asks first, and warns when Trello could not be told', async () => {
+  const host = mockHost({ requests: { ...base, 'session.disconnect': { revoked: false } } })
+  const shown = await mount(panel, { host })
+  await shown.press({ type: 'IconButton', label: 'Disconnect Sam Lee' })
+  await shown.press({ type: 'Button', text: 'Cancel' })
+  assert.equal(shown.find({ type: 'Button', text: 'Disconnect' }), null)
+  assert.ok(shown.find({ type: 'ListItem', label: 'Fix login redirect' }))
+  await shown.press({ type: 'IconButton', label: 'Disconnect Sam Lee' })
+  await shown.press({ type: 'Button', text: 'Disconnect' })
+  assert.equal(shown.find({ type: 'Callout' })?.props.tone, 'warning')
   await shown.unmount()
 })
 

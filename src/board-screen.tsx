@@ -104,6 +104,13 @@ export function BoardScreen() {
           })}
         </Text>
       ) : null}
+      {view && view.lists.length === 0 ? (
+        <EmptyState
+          icon="layers"
+          title={t('No lists on this board')}
+          description={t('Add a list in Trello, then refresh.')}
+        />
+      ) : null}
       {(view?.lists ?? []).map((list) => {
         const inList = cards.filter((item) => item.listId === list.id)
         return (
