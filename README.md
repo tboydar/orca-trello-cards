@@ -3,8 +3,8 @@
 An unofficial [Orca](https://orca.dev) plugin. Not affiliated with, or endorsed by, Trello or Atlassian.
 
 - Browse a Trello board in the sidebar, search it, or show only your cards.
-- Read a card with its checklists, attachments and latest 30 comments, and move it to another list.
-  Attachments open in your browser.
+- Read a card in four tabs: description, checklists, the latest 30 comments, and attachments, which
+  open in your browser. Move it to another list.
 - Add a card.
 - Start a coding agent on a card, in its own workspace, from the branch you choose.
 - Offers Trello's official MCP server (`https://mcp.trello.com/v1`) to your agents. It has its own
@@ -18,7 +18,8 @@ Needs Orca 1.4.276 or newer.
 2. Paste the token in the panel and press **Connect**.
 
 The token can read and change your boards and does not expire. It is stored encrypted through your
-system's key store and sent only to `api.trello.com`. **Disconnect** deletes it and revokes it in Trello.
+system's key store and sent only to `api.trello.com`. **Disconnect** deletes it from this computer and asks
+Trello to revoke it; if Trello cannot confirm, the panel tells you to revoke it in your account settings.
 
 The API key in `src/trello.ts` is public by design: it identifies this app and gives no access without
 a token.
@@ -28,13 +29,14 @@ a token.
 | Capability | Used for |
 | --- | --- |
 | `secrets:own` | Your Trello token |
-| `storage:own` | Your Trello name, and which workspace belongs to which card |
+| `storage:own` | Which workspace belongs to which card |
 | `workspace:read`, `workspace:write` | Listing projects, opening a card's workspace |
 | `workspace:create`, `agent:launch` | Start agent |
 
 Like every Orca plugin with a worker, it runs Node.js code with your user account's access.
 Starting an agent sends it the card's title, description and checklists, not its comments or attachments. Anyone who can edit the card
-can change that text, so check it first on shared boards.
+can change that text, so read it first on shared boards. If the card
+changed after you opened it, the panel shows the new text instead of starting.
 
 ## Develop
 
@@ -45,5 +47,5 @@ orca plugin check .
 orca plugin dev load .
 ```
 
-`e2e/live.py` presses the panel's real buttons in your Orca and checks the result in Trello. Run it on a
-board made for testing: it adds a card, and with `--start` a workspace and an agent.
+`e2e/live.py` presses the panel's real buttons in your Orca and checks the result in Trello. It takes a
+board id; use a board made for testing: it adds a card, and with `--start` a workspace and an agent.

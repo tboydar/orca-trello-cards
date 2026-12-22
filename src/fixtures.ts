@@ -31,6 +31,8 @@ export const detail: CardDetail = {
     { author: 'Sam Lee', at: Date.parse('2026-12-19T03:00:00Z'), text: 'I can reproduce it on the staging site.' }
   ],
   moreComments: false,
+  truncated: false,
+  version: 'v1',
   workspaceId: null
 }
 export const projects: Project[] = [{ id: 'p1', hostId: 'local', name: 'website' }]
@@ -80,5 +82,7 @@ export const showcaseCard: CardDetail = {
     { author: 'Sam Lee', at: Date.parse('2026-12-19T03:00:00Z'), text: 'I can reproduce it on the staging site.' }
   ],
   moreComments: false,
+  truncated: false,
+  version: 'v1',
   workspaceId: null
 }

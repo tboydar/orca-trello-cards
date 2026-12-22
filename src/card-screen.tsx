@@ -1,13 +1,12 @@
 import {
-  Badge, Box, Button, Collapsible, Heading, Input, List, ListItem, Markdown, Progress, read,
-  RelativeTime, Row, Select, set, shell, Stack, Text
+  Badge, Box, Button, Heading, Input, List, ListItem, Markdown, Progress, read,
+  RelativeTime, Row, Select, set, shell, Stack, Tab, Tabs, Text
 } from 'orca'
 import { dueText, isLate } from './board-screen'
 import { t } from './i18n'
 import type { CardDetail } from './protocol'
 import {
-  agent, baseBranch, board, busy, card, closeCard, keyOf, moveCard, openWorkspace, projectKey,
-  projects, startAgent
+  agent, baseBranch, board, busy, card, cardTab, closeCard, keyOf, moveCard, openWorkspace, projectKey, projects, startAgent
 } from './state'
 
 const AGENTS = [
@@ -95,50 +94,118 @@ function size(bytes: number | null): string | undefined {
     : `${(bytes / 1024 / 1024).toFixed(1)} MB`
 }
 
-function Attachments({ items }: { items: CardDetail['attachments'] }) {
+function Checklists({ lists }: { lists: CardDetail['checklists'] }) {
   return (
-    <Collapsible title={`${t('Attachments')} · ${items.length}`} defaultOpen>
-      <Box background="card" border radius="md" padding="xs">
-        <List label={t('Attachments')}>
-          {items.map((item, index) => (
-            <ListItem
-              key={String(index)}
-              icon={item.bytes ? 'file' : 'link'}
-              title={item.name}
-              description={size(item.bytes) ?? new URL(item.url).hostname}
-              onPress={() => shell.openExternal(item.url)}
+    <Stack gap="md">
+      {lists.map((list, index) => {
+        const done = list.items.filter((item) => item.done).length
+        return (
+          <Stack key={String(index)} gap="xs">
+            <Row justify="between">
+              <Text weight="semibold">{list.name}</Text>
+              <Text muted size="xs">
+                {done}/{list.items.length}
+              </Text>
+            </Row>
+            {list.items.length > 0 ? (
+              <Progress label={list.name} labelHidden value={(100 * done) / list.items.length} />
+            ) : null}
+            <Markdown
+              content={list.items
+                .map((item) => `- [${item.done ? 'x' : ' '}] ${item.name.replace(/\s+/g, ' ')}`)
+                .join('\n')}
             />
-          ))}
-        </List>
-      </Box>
-    </Collapsible>
+          </Stack>
+        )
+      })}
+    </Stack>
   )
 }
 
 function Comments({ items, more }: { items: CardDetail['comments']; more: boolean }) {
   return (
-    <Collapsible title={`${t('Comments')} · ${items.length}${more ? '+' : ''}`} defaultOpen>
-      <Stack gap="sm">
+    <Stack gap="md">
+      {items.map((item, index) => (
+        <Stack key={String(index)} gap="xs">
+          <Row justify="between">
+            <Text size="sm" weight="semibold">
+              {item.author || t('Someone')}
+            </Text>
+            <Text size="xs" muted>
+              <RelativeTime at={item.at} format="short" />
+            </Text>
+          </Row>
+          <Markdown content={item.text} />
+        </Stack>
+      ))}
+      {more ? (
+        <Text muted size="xs">
+          {t('Older comments are in Trello.')}
+        </Text>
+      ) : null}
+    </Stack>
+  )
+}
+
+function Attachments({ items }: { items: CardDetail['attachments'] }) {
+  return (
+    <Stack gap="xs">
+      <List label={t('Attachments')}>
         {items.map((item, index) => (
-          <Box key={String(index)} background="card" border radius="md" padding="sm" gap="xs">
-            <Row justify="between">
-              <Text size="sm" weight="medium">
-                {item.author || t('Someone')}
-              </Text>
-              <Text size="xs" muted>
-                <RelativeTime at={item.at} format="short" />
-              </Text>
-            </Row>
-            <Markdown content={item.text} />
-          </Box>
+          <ListItem
+            key={String(index)}
+            icon={item.bytes ? 'file' : 'link'}
+            title={item.name}
+            description={size(item.bytes) ?? new URL(item.url).hostname}
+            onPress={() => shell.openExternal(item.url)}
+          />
         ))}
-        {more ? (
-          <Text muted size="xs">
-            {t('Older comments are in Trello.')}
-          </Text>
-        ) : null}
-      </Stack>
-    </Collapsible>
+      </List>
+      <Text muted size="xs">
+        {t('Files open in your browser, where you may need to sign in to Trello.')}
+      </Text>
+    </Stack>
+  )
+}
+
+/** The card's own content; long content scrolls here, so Start an agent stays in reach. */
+function Content({ of: current }: { of: CardDetail }) {
+  const { description, checklists, comments, attachments } = current
+  const items = checklists.flatMap((list) => list.items)
+  const count = (label: string, total: string | number) => (total ? `${label} ${total}` : label)
+  const body = (shown: boolean, content: () => ReturnType<typeof Checklists>, empty: string) => (
+    <Box background="muted" radius="md" padding="md" maxHeight={320} scroll="y">
+      {shown ? content() : <Text muted>{t(empty)}</Text>}
+    </Box>
+  )
+  return (
+    <Tabs label={t('Card content')} value={read(cardTab)} onChange={(tab) => set(cardTab, tab)}>
+      <Tab value="description" label={t('Description')}>
+        {body(description !== '', () => <Markdown content={description} />, 'No description')}
+      </Tab>
+      <Tab
+        value="checklists"
+        label={count(
+          t('Checklist'),
+          items.length && `${items.filter((item) => item.done).length}/${items.length}`
+        )}
+      >
+        {body(checklists.length > 0, () => <Checklists lists={checklists} />, 'No checklist')}
+      </Tab>
+      <Tab
+        value="comments"
+        label={count(t('Comments'), current.moreComments ? `${comments.length}+` : comments.length)}
+      >
+        {body(
+          comments.length > 0,
+          () => <Comments items={comments} more={current.moreComments} />,
+          'No comments'
+        )}
+      </Tab>
+      <Tab value="attachments" label={count(t('Attachments'), attachments.length)}>
+        {body(attachments.length > 0, () => <Attachments items={attachments} />, 'No attachments')}
+      </Tab>
+    </Tabs>
   )
 }
 
@@ -193,39 +260,13 @@ export function CardScreen() {
         options={(read(board)?.lists ?? []).map((list) => ({ value: list.id, label: list.name }))}
         onChange={moveCard}
       />
-      {current.description ? (
-        <Box background="muted" radius="md" padding="md" maxHeight={320} scroll="y">
-          <Markdown content={current.description} />
-        </Box>
-      ) : (
-        <Text muted>{t('No description')}</Text>
-      )}
-      {current.checklists.map((list, index) => {
-        const done = list.items.filter((item) => item.done).length
-        return (
-          <Stack key={String(index)} gap="xs">
-            <Row justify="between">
-              <Text weight="semibold">{list.name}</Text>
-              <Text muted size="xs">
-                {done}/{list.items.length}
-              </Text>
-            </Row>
-            {list.items.length > 0 ? (
-              <Progress label={list.name} labelHidden value={(100 * done) / list.items.length} />
-            ) : null}
-            {list.items.map((item, at) => (
-              <Text key={String(at)} size="sm" muted={item.done}>
-                {item.done ? '✓' : '○'} {item.name}
-              </Text>
-            ))}
-          </Stack>
-        )
-      })}
-      {current.attachments.length > 0 ? <Attachments items={current.attachments} /> : null}
-      <StartAgent />
-      {current.comments.length > 0 ? (
-        <Comments items={current.comments} more={current.moreComments} />
+      <Content of={current} />
+      {current.truncated ? (
+        <Text tone="warning" size="xs">
+          {t('Some items are left out. See the whole card in Trello.')}
+        </Text>
       ) : null}
+      <StartAgent />
     </Stack>
   )
 }

@@ -11,6 +11,8 @@ export const boards = atom<Board[]>([])
 export const boardId = atom('boardId', '', { persist: 'plugin' })
 export const board = atom<BoardView | null>(null)
 export const card = atom<CardDetail | null>(null)
+/** The part of the open card that shows. */
+export const cardTab = atom('description')
 export const projects = atom<Project[]>([])
 /** `hostId|projectId`: the same project id can exist on two hosts. */
 export const projectKey = atom('projectKey', '', { persist: 'plugin' })
@@ -35,6 +37,16 @@ export const visibleCards = derived(() => {
   )
 })
 
+/** Nothing of one account may still show when another connects. */
+function forgetAccount(): void {
+  update(session, (now) => (now ? { ...now, connected: false, name: null } : now))
+  set(boards, [])
+  set(board, null)
+  set(card, null)
+  set(search, '')
+  set(newCard, { listId: '', name: '', description: '' })
+}
+
 /** Runs one action at a time and shows its failure; answers whether it succeeded. */
 async function run(label: string, action: () => Promise<void>): Promise<boolean> {
   if (read(busy)) {
@@ -50,7 +62,7 @@ async function run(label: string, action: () => Promise<void>): Promise<boolean>
     const failure = caught as { code?: string; message?: string }
     set(error, t(failure.message || 'Something went wrong.'))
     if (failure.code === 'consent_required') {
-      update(session, (now) => (now ? { ...now, connected: false } : now))
+      forgetAccount()
     }
     return false
   } finally {
@@ -67,6 +79,9 @@ async function fetchBoards(): Promise<void> {
   const found = await plugin.request('boards.list')
   set(boards, found)
   if (!found.some((item) => item.id === read(boardId))) {
+    // The old board is gone, so nothing of it may show under the next one's name.
+    set(board, null)
+    set(card, null)
     set(boardId, found[0]?.id ?? '')
   }
   await fetchBoard()
@@ -103,10 +118,7 @@ export const connect = () =>
 export const disconnect = () =>
   run('Disconnecting', async () => {
     const { revoked } = await plugin.request('session.disconnect')
-    update(session, (now) => (now ? { ...now, connected: false, name: null } : now))
-    set(boards, [])
-    set(board, null)
-    set(card, null)
+    forgetAccount()
     set(
       notice,
       t(
@@ -117,7 +129,24 @@ export const disconnect = () =>
     )
   })
 
-export const refresh = () => run('Refreshing', fetchBoards)
+export const refresh = () =>
+  run('Refreshing', async () => {
+    await fetchBoards()
+    await reloadCard()
+  })
+
+/** Changes the open card, unless the person has left it meanwhile. */
+function changeCard(id: string, next: (now: CardDetail) => CardDetail): void {
+  update(card, (now) => (now?.id === id ? next(now) : now))
+}
+
+async function reloadCard(): Promise<void> {
+  const id = read(card)?.id
+  if (id) {
+    const fresh = await plugin.request('card.get', { cardId: id })
+    changeCard(id, () => fresh)
+  }
+}
 
 export const chooseBoard = (id: string) =>
   run('Loading board', async () => {
@@ -136,6 +165,7 @@ export const openCard = (id: string) =>
     if (!found.some((project) => keyOf(project) === read(projectKey))) {
       set(projectKey, found[0] ? keyOf(found[0]) : '')
     }
+    set(cardTab, 'description')
     set(card, detail)
   })
 
@@ -148,7 +178,12 @@ export const createCard = async () => {
   }
   const created = await run('Adding card', async () => {
     await plugin.request('card.create', { ...draft, listId })
-    set(newCard, { listId, name: '', description: '' })
+    // Keeps what was typed while the card was being added.
+    update(newCard, (now) => ({
+      listId,
+      name: now.name === draft.name ? '' : now.name,
+      description: now.description === draft.description ? '' : now.description
+    }))
     await fetchBoard()
   })
   if (created) {
@@ -169,7 +204,7 @@ export const moveCard = (listId: string) =>
       return
     }
     await plugin.request('card.move', { cardId: current.id, listId })
-    set(card, { ...current, listId })
+    changeCard(current.id, (now) => ({ ...now, listId }))
     update(board, (now) =>
       now
         ? {
@@ -189,11 +224,16 @@ export const startAgent = () =>
     }
     const { workspaceId, existing } = await plugin.request(
       'card.start',
-      { cardId: current.id, projectId: project.id, hostId: project.hostId, agent: read(agent), baseBranch: read(baseBranch) },
+      { version: current.version, cardId: current.id, projectId: project.id, hostId: project.hostId, agent: read(agent), baseBranch: read(baseBranch) },
       // Creating a worktree also runs the project's setup.
       { timeoutMs: 120_000 }
-    )
-    set(card, { ...current, workspaceId })
+    ).catch(async (failure: { code?: string }) => {
+      if (failure.code === 'conflict') {
+        await reloadCard()
+      }
+      throw failure
+    })
+    changeCard(current.id, (now) => ({ ...now, workspaceId }))
     set(notice, t(existing ? 'This card already has a workspace.' : 'Workspace created.'))
   })
 

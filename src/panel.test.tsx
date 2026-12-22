@@ -58,7 +58,7 @@ test('moves a card and starts an agent', async () => {
   await shown.press({ type: 'Button', text: 'Start agent' })
   assert.deepEqual(sent, [
     { cardId: ids.card, listId: ids.doing },
-    { cardId: ids.card, projectId: 'p1', hostId: 'local', agent: 'claude', baseBranch: 'dev' }
+    { version: 'v1', cardId: ids.card, projectId: 'p1', hostId: 'local', agent: 'claude', baseBranch: 'dev' }
   ])
   assert.ok(shown.find({ type: 'Button', text: 'Open workspace' }))
   assert.deepEqual(shown.errors, [])
@@ -114,12 +114,74 @@ test('a rejected token returns to the connect screen', async () => {
   await shown.unmount()
 })
 
+test('a lost connection leaves nothing of the old account', async () => {
+  let gone = false
+  const host = mockHost({
+    requests: {
+      ...base,
+      'boards.list': () => {
+        if (gone) throw hostError('consent_required', 'Trello no longer accepts this connection. Connect again.')
+        return boards
+      },
+      'session.connect': { name: 'Someone else' }
+    }
+  })
+  const shown = await mount(panel, { host })
+  await shown.press({ type: 'ListItem', label: 'Fix login redirect' })
+  gone = true
+  await shown.press({ type: 'IconButton', label: 'Refresh' })
+  gone = false
+  await shown.type({ label: 'Trello token' }, token, { submit: true })
+  assert.equal(shown.find({ type: 'Button', text: 'Back to board' }), null)
+  assert.ok(shown.find({ type: 'ListItem', label: 'Fix login redirect' }))
+  await shown.unmount()
+})
+
+test('a board that is gone never lends its cards to the next one', async () => {
+  let list = boards
+  const host = mockHost({
+    requests: {
+      ...base,
+      'boards.list': () => list,
+      'board.get': ({ boardId }) => {
+        if (boardId !== ids.board) throw hostError('unavailable', 'Could not reach Trello.')
+        return view
+      }
+    }
+  })
+  const shown = await mount(panel, { host })
+  list = [{ id: ids.other, name: 'Next' }]
+  await shown.press({ type: 'IconButton', label: 'Refresh' })
+  assert.equal(shown.findAll({ type: 'ListItem' }).length, 0)
+  await shown.unmount()
+})
+
+test('going back during a move stays back', async () => {
+  let finish = () => {}
+  const host = mockHost({
+    requests: { ...base, 'card.move': () => new Promise((done) => (finish = () => done({ ok: true as const }))) }
+  })
+  const shown = await mount(panel, { host })
+  await shown.press({ type: 'ListItem', label: 'Fix login redirect' })
+  const moving = shown.select({ label: 'List' }, ids.doing)
+  // Each act resolves once nothing is pending, so the move must finish before either does.
+  const leaving = shown.press({ type: 'Button', text: 'Back to board' })
+  await new Promise((done) => setTimeout(done, 20))
+  finish()
+  await Promise.all([moving, leaving])
+  await shown.settled()
+  assert.equal(shown.find({ type: 'Button', text: 'Back to board' }), null)
+  await shown.unmount()
+})
+
 test('shows comments and opens an attachment', async () => {
   const host = mockHost({ requests: base, results: { 'shell.openExternal': { opened: true } } })
   const shown = await mount(panel, { host })
   await shown.press({ type: 'ListItem', label: 'Fix login redirect' })
-  assert.ok(shown.find({ type: 'Collapsible', label: 'Comments · 2' }))
+  assert.ok(shown.find({ type: 'Tab', label: 'Comments 2' }))
+  await shown.select({ type: 'Tabs' }, 'comments')
   assert.ok(shown.find({ text: 'Mei Chen' }))
+  await shown.select({ type: 'Tabs' }, 'attachments')
   await shown.press({ type: 'ListItem', label: 'Error report' })
   assert.deepEqual(host.callsOf('shell.openExternal'), [{ url: 'https://example.com/report/42' }])
   assert.deepEqual(shown.errors, [])

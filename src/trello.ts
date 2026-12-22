@@ -8,6 +8,10 @@ const BASE = 'https://api.trello.com/1'
 const TIMEOUT_MS = 20_000
 /** Keeps a board under Orca's 1 MiB / 10,000 object answer limit. */
 export const MAX_CARDS = 1000
+/** Bytes for one part of an answer, so the parts together stay under 1 MiB. */
+const BOARD_BYTES = 800_000
+const CARD_PART_BYTES = 200_000
+const MAX_ITEMS = 2000
 const MAX_COMMENTS = 30
 const MAX_COMMENT_TEXT = 4000
 
@@ -20,6 +24,28 @@ export function fail(code: string, message: string, retryAfterMs?: number): Erro
     code,
     ...(retryAfterMs === undefined ? {} : { retryAfterMs })
   })
+}
+
+const cut = (text: string, length: number) =>
+  text.length > length ? `${text.slice(0, length)}…` : text
+
+/** The leading items that fit in `bytes` of JSON. */
+function fit<T>(items: T[], bytes: number): T[] {
+  const encoder = new TextEncoder()
+  let used = 0
+  const end = items.findIndex((item) => {
+    used += encoder.encode(JSON.stringify(item)).length + 1
+    return used > bytes
+  })
+  return end < 0 ? items : items.slice(0, end)
+}
+
+function isWebLink(url: string): boolean {
+  try {
+    return ['http:', 'https:'].includes(new URL(url).protocol)
+  } catch {
+    return false
+  }
 }
 
 export function requireId(value: unknown, what: string): string {
@@ -42,7 +68,7 @@ async function call<T>(token: string, method: string, path: string, body?: objec
   try {
     response = await deps.fetch(`${BASE}${path}`, {
       method,
-      // In a header, not the query string, so the token stays out of URLs and proxy logs.
+      // In a header, not the query string, so the token stays out of URLs. Only `revoke` cannot avoid it.
       headers: {
         Accept: 'application/json',
         Authorization: `OAuth oauth_consumer_key="${API_KEY}", oauth_token="${token}"`,
@@ -59,8 +85,12 @@ async function call<T>(token: string, method: string, path: string, body?: objec
     return (await response.json()) as T
   }
   const detail = (await response.text().catch(() => '')).toLowerCase()
-  if (/(invalid|expired) (app )?token|invalid key/.test(detail)) {
-    throw fail('consent_required', 'Trello no longer accepts this connection. Connect again.')
+  const tokenGone = /(invalid|expired) (app )?token/.test(detail)
+  if (tokenGone || detail.includes('invalid key')) {
+    throw Object.assign(
+      fail('consent_required', 'Trello no longer accepts this connection. Connect again.'),
+      { tokenGone }
+    )
   }
   if (response.status === 401 || response.status === 403) {
     throw fail('action_failed', 'Your Trello account is not allowed to do that.')
@@ -98,25 +128,38 @@ function toCard(raw: RawCard, memberId: string): Card {
   return {
     id: raw.id,
     number: raw.idShort,
-    name: raw.name,
+    name: cut(raw.name, 500),
     listId: raw.idList,
     due: raw.due,
     dueComplete: raw.dueComplete === true,
-    labels: (raw.labels ?? [])
-      .map((label) => label.name || label.color || '')
-      .filter(Boolean)
-      .join(', '),
+    labels: cut(
+      (raw.labels ?? [])
+        .map((label) => label.name || label.color || '')
+        .filter(Boolean)
+        .join(', '),
+      300
+    ),
     mine: (raw.idMembers ?? []).includes(memberId)
   }
 }
 
+export type CardText = Omit<CardDetail, 'workspaceId' | 'version'>
+
 export const trello = {
   me: (token: string) =>
     call<{ id: string; fullName: string }>(token, 'GET', '/members/me?fields=fullName'),
-  revoke: (token: string) => call<unknown>(token, 'DELETE', `/tokens/${token}`),
+  /** Whether Trello confirmed the token no longer works. */
+  revoke: (token: string) =>
+    call<unknown>(token, 'DELETE', `/tokens/${token}`).then(
+      () => true,
+      (error: { tokenGone?: boolean }) => error.tokenGone === true
+    ),
   async boards(token: string): Promise<Board[]> {
     const boards = await call<Board[]>(token, 'GET', '/members/me/boards?filter=open&fields=name')
-    return boards.map(({ id, name }) => ({ id, name }))
+    return fit(
+      boards.map(({ id, name }) => ({ id, name })),
+      BOARD_BYTES
+    )
   },
   async board(token: string, memberId: string, boardId: string): Promise<BoardView> {
     const [lists, cards] = await Promise.all([
@@ -125,54 +168,75 @@ export const trello = {
         'GET',
         `/boards/${boardId}/lists?filter=open&fields=name`
       ),
-      call<RawCard[]>(token, 'GET', `/boards/${boardId}/cards?filter=visible&fields=${CARD_FIELDS}`)
+      call<RawCard[]>(token, 'GET', `/boards/${boardId}/cards?filter=visible&limit=${MAX_CARDS}&fields=${CARD_FIELDS}`)
     ])
+    const shown = fit(
+      cards.slice(0, MAX_CARDS).map((card) => toCard(card, memberId)),
+      BOARD_BYTES
+    )
     return {
       lists: lists.map(({ id, name }) => ({ id, name })),
-      cards: cards.slice(0, MAX_CARDS).map((card) => toCard(card, memberId)),
-      truncated: cards.length > MAX_CARDS
+      cards: shown,
+      // Trello sends at most one full page, so a full page may not be all of them.
+      truncated: cards.length >= MAX_CARDS || shown.length < cards.length
     }
   },
   async card(
     token: string,
     memberId: string,
     cardId: string
-  ): Promise<Omit<CardDetail, 'workspaceId'>> {
+  ): Promise<CardText> {
     const raw = await call<RawDetail>(
       token,
       'GET',
       `/cards/${cardId}?fields=${CARD_FIELDS},desc,shortUrl&members=true&member_fields=fullName&checklists=all&attachments=true&attachment_fields=name,url,bytes&actions=commentCard&actions_limit=${MAX_COMMENTS + 1}`
     )
     const comments = raw.actions ?? []
+    const allItems = (raw.checklists ?? []).flatMap((list, at) =>
+      (list.checkItems ?? []).map((item) => ({
+        at,
+        name: cut(item.name, 1000),
+        done: item.state === 'complete'
+      }))
+    )
+    const items = fit(allItems.slice(0, MAX_ITEMS), CARD_PART_BYTES)
+    // Anyone on the board can attach a link, so only web addresses are offered to open.
+    const links = (raw.attachments ?? []).filter((item) => isWebLink(item.url))
+    const attachments = fit(
+      links.map(({ name, url, bytes }) => ({ name: cut(name || url, 300), url, bytes })),
+      CARD_PART_BYTES
+    )
     return {
       ...toCard(raw, memberId),
       description: raw.desc ?? '',
       url: raw.shortUrl,
       members: (raw.members ?? []).map((member) => member.fullName),
-      // Anyone on the board can attach a link, so only web addresses are offered to open.
-      attachments: (raw.attachments ?? [])
-        .filter((item) => /^https?:\/\//i.test(item.url))
-        .map(({ name, url, bytes }) => ({ name: name || url, url, bytes })),
-      comments: comments.slice(0, MAX_COMMENTS).map((action) => {
-        const text = action.data.text ?? ''
-        return {
-          author: action.memberCreator?.fullName ?? '',
-          at: Date.parse(action.date),
-          text: text.length > MAX_COMMENT_TEXT ? `${text.slice(0, MAX_COMMENT_TEXT)}…` : text
-        }
-      }),
+      attachments,
+      comments: comments.slice(0, MAX_COMMENTS).map((action) => ({
+        author: action.memberCreator?.fullName ?? '',
+        at: Date.parse(action.date),
+        text: cut(action.data.text ?? '', MAX_COMMENT_TEXT)
+      })),
       moreComments: comments.length > MAX_COMMENTS,
-      checklists: (raw.checklists ?? []).map((list) => ({
-        name: list.name,
-        items: (list.checkItems ?? []).map((item) => ({
-          name: item.name,
-          done: item.state === 'complete'
-        }))
-      }))
+      checklists: (raw.checklists ?? []).slice(0, 200).map((list, at) => ({
+        name: cut(list.name, 300),
+        items: items.filter((item) => item.at === at).map(({ name, done }) => ({ name, done }))
+      })),
+      truncated: items.length < allItems.length || attachments.length < links.length
     }
   },
   create: (token: string, listId: string, name: string, desc: string) =>
-    call<{ id: string }>(token, 'POST', '/cards', { idList: listId, name, desc, pos: 'bottom' }),
+    call<{ id: string }>(token, 'POST', '/cards', {
+      idList: listId,
+      name,
+      desc,
+      pos: 'bottom'
+    }).catch((error: { code?: string }) => {
+      // Trello may have added it before the answer was lost.
+      throw error.code === 'unavailable'
+        ? fail('unavailable', 'No answer from Trello. Refresh to see if the card was added before you try again.')
+        : error
+    }),
   move: (token: string, cardId: string, listId: string) =>
     call<unknown>(token, 'PUT', `/cards/${cardId}`, { idList: listId, pos: 'bottom' })
 }

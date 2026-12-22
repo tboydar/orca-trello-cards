@@ -27,6 +27,10 @@ export type CardDetail = Card & {
   comments: { author: string; at: number; text: string }[]
   /** True when Trello has older comments than these. */
   moreComments: boolean
+  /** True when some checklist items or attachments were left out for size. */
+  truncated: boolean
+  /** Names the text an agent would get; `card.start` refuses if the card has changed since. */
+  version: string
   /** The workspace started from this card, while it still exists. */
   workspaceId: string | null
 }
@@ -48,7 +52,8 @@ declare module 'orca' {
     }
     'projects.list': { output: Project[] }
     'card.start': {
-      input: { cardId: string; projectId: string; hostId: string | null; agent: string; baseBranch?: string }
+      input: { cardId: string; projectId: string; hostId: string | null; agent: string; baseBranch?: string; version: string }
+      /** `conflict` when the card changed after `version` was read. */
       output: { workspaceId: string; existing: boolean }
     }
     'workspace.open': { input: { workspaceId: string }; output: { ok: true } }

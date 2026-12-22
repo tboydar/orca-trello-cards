@@ -39,6 +39,11 @@ const zh: Record<string, string> = {
   List: '列表',
   Members: '成員',
   'No description': '沒有說明',
+  'Card content': '卡片內容',
+  Checklist: '待辦清單',
+  'No checklist': '沒有待辦清單',
+  'No comments': '沒有留言',
+  'No attachments': '沒有附件',
   Attachments: '附件',
   Comments: '留言',
   'Someone': '某位成員',
@@ -70,6 +75,17 @@ const zh: Record<string, string> = {
   'Token removed from this computer, but Trello could not be told. Revoke it in your Trello account settings.':
     'token 已從這台電腦刪除，但無法通知 Trello。請到 Trello 帳號設定撤銷。',
   'This card already has a workspace.': '這張卡片已經有工作區了。',
+  'No answer from Trello. Refresh to see if the card was added before you try again.':
+    'Trello 沒有回應。請先重新整理，確認卡片有沒有新增，再決定是否重試。',
+  'This card changed after you opened it. Read it again, then start.':
+    '你打開卡片後，內容有變動。請重新看過再開始。',
+  'Trello was disconnected, so no agent was started.': 'Trello 已中斷連線，因此沒有啟動 agent。',
+  'The workspace is ready, but the agent did not start. Press Start agent to try again there.':
+    '工作區已建立，但 agent 沒有啟動。請再按一次「開始工作」，會沿用同一個工作區。',
+  'Some items are left out. See the whole card in Trello.':
+    '內容太多，有些項目沒有顯示。完整內容請到 Trello 查看。',
+  'Files open in your browser, where you may need to sign in to Trello.':
+    '檔案會在瀏覽器開啟，可能需要先登入 Trello。',
   'Workspace created.': '工作區已建立。',
   'That does not look like a Trello token. Copy the whole token.':
     '這看起來不是 Trello token，請複製完整的 token。',

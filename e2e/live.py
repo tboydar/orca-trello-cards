@@ -1,6 +1,8 @@
-"""End to end, on your real Orca and Trello: presses the panel's own buttons, then checks Trello and Git.
+"""End to end, on your real Orca and Trello: presses the panel's own buttons, then checks Trello
+and, with --start, that the card has a workspace.
 
-  python3 e2e/live.py --board "Test board" --title "..." --description-file task.md [--start --branch main]
+  python3 e2e/live.py --board <board id> --title "..." --description-file task.md \
+      [--start --project <name> --agent claude --branch main]
 
 Needs macOS, the plugin loaded and connected, and Orca in Traditional Chinese or English. It hides Orca's
 window while it runs. It adds a card, and with --start a workspace and an agent; it deletes nothing.
@@ -12,8 +14,8 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 KEY = "local.trello-cards"
 OUT = ROOT / ".orca" / "e2e"
 WORDS = {
-    "zh": dict(board="看板", new="新增卡片", list="加入列表", title="標題", desc="說明", add="新增", move="列表", branch="起始 branch", start="開始工作"),
-    "en": dict(board="Board", new="New card", list="Add to list", title="Title", desc="Description", add="Add card", move="List", branch="Start from branch", start="Start agent"),
+    "zh": dict(board="看板", new="新增卡片", list="加入列表", title="標題", desc="說明", add="新增", move="列表", project="專案", agent="Agent", branch="起始 branch", start="開始工作"),
+    "en": dict(board="Board", new="New card", list="Add to list", title="Title", desc="Description", add="Add card", move="List", project="Project", agent="Agent", branch="Start from branch", start="Start agent"),
 }
 
 def orca(*args, timeout=60):
@@ -29,7 +31,11 @@ def orca(*args, timeout=60):
 def worker(name, data=None):
     return orca("dev", "request", KEY, name, *(["--data", json.dumps(data)] if data else []))["result"]
 
+hidden = False
+
 def visible(on):
+    global hidden
+    hidden = not on
     subprocess.run(["osascript", "-e", 'tell application "System Events" to set visible of (first process whose bundle identifier is (id of application "Orca")) to ' + str(on).lower()], check=True, timeout=15)
 
 def act(name, *steps):
@@ -50,12 +56,18 @@ def main():
     p.add_argument("--board", required=True); p.add_argument("--title", required=True)
     p.add_argument("--description-file", required=True); p.add_argument("--lang", choices=WORDS, default="zh")
     p.add_argument("--start", action="store_true"); p.add_argument("--branch", default="")
+    p.add_argument("--project"); p.add_argument("--agent", default="claude")
     a = p.parse_args()
+    if a.start and not a.project:
+        p.error("--start needs --project")
     w, text = WORDS[a.lang], pathlib.Path(a.description_file).read_text().strip()
     OUT.mkdir(parents=True, exist_ok=True)
-    board = next((b["id"] for b in worker("boards.list") if b["name"] == a.board), None)
-    check(f"board {a.board} exists", board is not None)
+    board = a.board
+    check("the board is open", any(b["id"] == board for b in worker("boards.list")))
     before = worker("board.get", {"boardId": board})
+    check("the board has two lists and no card with this title", len(before["lists"]) > 1 and all(c["name"] != a.title for c in before["cards"]))
+    project = [p for p in worker("projects.list") if p["name"] == a.project] if a.start else []
+    check("one project has that name", len(project) == 1) if a.start else None
     first, second = before["lists"][:2]
     pick = {"select": {"label": w["board"]}, "value": board}
 
@@ -73,7 +85,8 @@ def main():
 
     if a.start:
         branch = [{"type": {"label": w["branch"]}, "text": a.branch}] if a.branch else []
-        act("3-start", pick, open_card, *branch, {"press": {"type": "Button", "text": w["start"]}})
+        act("3-start", pick, open_card, {"select": {"label": w["project"]}, "value": f"{project[0]['hostId'] or ''}|{project[0]['id']}"},
+            {"select": {"label": w["agent"]}, "value": a.agent}, *branch, {"press": {"type": "Button", "text": w["start"]}})
         workspace, until = None, time.time() + 45
         while not workspace and time.time() < until:
             workspace = worker("card.get", {"cardId": card})["workspaceId"]
@@ -84,4 +97,5 @@ def main():
 try:
     main()
 finally:
-    visible(True)
+    if hidden:
+        visible(True)
