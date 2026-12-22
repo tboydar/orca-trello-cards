@@ -1,0 +1,206 @@
+import { atom, derived, plugin, read, set, shell, update } from 'orca'
+import { t } from './i18n'
+import type { Board, BoardView, CardDetail, Project } from './protocol'
+import { API_KEY } from './trello'
+
+type Session = { connected: boolean; name: string | null; canStoreToken: boolean }
+
+export const session = atom<Session | null>(null)
+export const tokenDraft = atom('')
+export const boards = atom<Board[]>([])
+export const boardId = atom('boardId', '', { persist: 'plugin' })
+export const board = atom<BoardView | null>(null)
+export const card = atom<CardDetail | null>(null)
+export const projects = atom<Project[]>([])
+/** `hostId|projectId`: the same project id can exist on two hosts. */
+export const projectKey = atom('projectKey', '', { persist: 'plugin' })
+export const agent = atom('agent', 'claude', { persist: 'plugin' })
+/** Empty means the project's own default. Not kept: it belongs to one project. */
+export const baseBranch = atom('')
+export const newCard = atom({ listId: '', name: '', description: '' })
+export const search = atom('')
+export const onlyMine = atom('onlyMine', false, { persist: 'plugin' })
+export const busy = atom<string | null>(null)
+export const error = atom<string | null>(null)
+export const notice = atom<string | null>(null)
+
+export const keyOf = (project: Project) => `${project.hostId ?? ''}|${project.id}`
+
+export const visibleCards = derived(() => {
+  const words = read(search).trim().toLowerCase()
+  return (read(board)?.cards ?? []).filter(
+    (item) =>
+      (!read(onlyMine) || item.mine) &&
+      (!words || `#${item.number} ${item.name} ${item.labels}`.toLowerCase().includes(words))
+  )
+})
+
+/** Runs one action at a time and shows its failure; answers whether it succeeded. */
+async function run(label: string, action: () => Promise<void>): Promise<boolean> {
+  if (read(busy)) {
+    return false
+  }
+  set(busy, t(label))
+  set(error, null)
+  set(notice, null)
+  try {
+    await action()
+    return true
+  } catch (caught) {
+    const failure = caught as { code?: string; message?: string }
+    set(error, t(failure.message || 'Something went wrong.'))
+    if (failure.code === 'consent_required') {
+      update(session, (now) => (now ? { ...now, connected: false } : now))
+    }
+    return false
+  } finally {
+    set(busy, null)
+  }
+}
+
+async function fetchBoard(): Promise<void> {
+  const id = read(boardId)
+  set(board, id ? await plugin.request('board.get', { boardId: id }) : null)
+}
+
+async function fetchBoards(): Promise<void> {
+  const found = await plugin.request('boards.list')
+  set(boards, found)
+  if (!found.some((item) => item.id === read(boardId))) {
+    set(boardId, found[0]?.id ?? '')
+  }
+  await fetchBoard()
+}
+
+export const start = () =>
+  run('Loading', async () => {
+    const now = await plugin.request('session.get')
+    set(session, now)
+    if (now.connected) {
+      await fetchBoards()
+    }
+  })
+
+export const authorize = () =>
+  shell.openExternal(
+    `https://trello.com/1/authorize?${new URLSearchParams({
+      key: API_KEY,
+      name: 'Card Panel for Orca',
+      scope: 'read,write',
+      expiration: 'never',
+      response_type: 'token'
+    })}`
+  )
+
+export const connect = () =>
+  run('Connecting', async () => {
+    const { name } = await plugin.request('session.connect', { token: read(tokenDraft) })
+    set(tokenDraft, '')
+    set(session, { connected: true, name, canStoreToken: true })
+    await fetchBoards()
+  })
+
+export const disconnect = () =>
+  run('Disconnecting', async () => {
+    const { revoked } = await plugin.request('session.disconnect')
+    update(session, (now) => (now ? { ...now, connected: false, name: null } : now))
+    set(boards, [])
+    set(board, null)
+    set(card, null)
+    set(
+      notice,
+      t(
+        revoked
+          ? 'Disconnected from Trello.'
+          : 'Token removed from this computer, but Trello could not be told. Revoke it in your Trello account settings.'
+      )
+    )
+  })
+
+export const refresh = () => run('Refreshing', fetchBoards)
+
+export const chooseBoard = (id: string) =>
+  run('Loading board', async () => {
+    set(boardId, id)
+    set(board, null)
+    await fetchBoard()
+  })
+
+export const openCard = (id: string) =>
+  run('Loading card', async () => {
+    const [detail, found] = await Promise.all([
+      plugin.request('card.get', { cardId: id }),
+      plugin.request('projects.list')
+    ])
+    set(projects, found)
+    if (!found.some((project) => keyOf(project) === read(projectKey))) {
+      set(projectKey, found[0] ? keyOf(found[0]) : '')
+    }
+    set(card, detail)
+  })
+
+export const createCard = async () => {
+  const draft = read(newCard)
+  const lists = read(board)?.lists ?? []
+  const listId = (lists.find((list) => list.id === draft.listId) ?? lists[0])?.id
+  if (!listId) {
+    return
+  }
+  const created = await run('Adding card', async () => {
+    await plugin.request('card.create', { ...draft, listId })
+    set(newCard, { listId, name: '', description: '' })
+    await fetchBoard()
+  })
+  if (created) {
+    set(notice, t('Card added.'))
+  }
+}
+
+export function closeCard(): void {
+  set(card, null)
+  set(error, null)
+  set(notice, null)
+}
+
+export const moveCard = (listId: string) =>
+  run('Moving card', async () => {
+    const current = read(card)
+    if (!current || current.listId === listId) {
+      return
+    }
+    await plugin.request('card.move', { cardId: current.id, listId })
+    set(card, { ...current, listId })
+    update(board, (now) =>
+      now
+        ? {
+            ...now,
+            cards: now.cards.map((item) => (item.id === current.id ? { ...item, listId } : item))
+          }
+        : now
+    )
+  })
+
+export const startAgent = () =>
+  run('Creating workspace', async () => {
+    const current = read(card)
+    const project = read(projects).find((item) => keyOf(item) === read(projectKey))
+    if (!current || !project) {
+      return
+    }
+    const { workspaceId, existing } = await plugin.request(
+      'card.start',
+      { cardId: current.id, projectId: project.id, hostId: project.hostId, agent: read(agent), baseBranch: read(baseBranch) },
+      // Creating a worktree also runs the project's setup.
+      { timeoutMs: 120_000 }
+    )
+    set(card, { ...current, workspaceId })
+    set(notice, t(existing ? 'This card already has a workspace.' : 'Workspace created.'))
+  })
+
+export const openWorkspace = () =>
+  run('Opening workspace', async () => {
+    const workspaceId = read(card)?.workspaceId
+    if (workspaceId) {
+      await plugin.request('workspace.open', { workspaceId })
+    }
+  })

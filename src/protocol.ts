@@ -1,0 +1,56 @@
+// The panel <-> worker contract, declared once: both sides type-check against it.
+export type Board = { id: string; name: string }
+export type Card = {
+  id: string
+  number: number
+  name: string
+  listId: string
+  due: string | null
+  dueComplete: boolean
+  labels: string
+  mine: boolean
+}
+export type BoardList = { id: string; name: string }
+export type BoardView = {
+  lists: BoardList[]
+  cards: Card[]
+  /** True when the board has more cards than the panel shows. */
+  truncated: boolean
+}
+export type CardDetail = Card & {
+  description: string
+  url: string
+  members: string[]
+  checklists: { name: string; items: { name: string; done: boolean }[] }[]
+  attachments: { name: string; url: string; bytes: number | null }[]
+  /** Newest first. */
+  comments: { author: string; at: number; text: string }[]
+  /** True when Trello has older comments than these. */
+  moreComments: boolean
+  /** The workspace started from this card, while it still exists. */
+  workspaceId: string | null
+}
+export type Project = { id: string; hostId: string | null; name: string }
+
+declare module 'orca' {
+  interface PluginRequests {
+    'session.get': { output: { connected: boolean; name: string | null; canStoreToken: boolean } }
+    'session.connect': { input: { token: string }; output: { name: string } }
+    /** `revoked` is false when Trello could not be told; the local token is gone either way. */
+    'session.disconnect': { output: { revoked: boolean } }
+    'boards.list': { output: Board[] }
+    'board.get': { input: { boardId: string }; output: BoardView }
+    'card.get': { input: { cardId: string }; output: CardDetail }
+    'card.move': { input: { cardId: string; listId: string }; output: { ok: true } }
+    'card.create': {
+      input: { listId: string; name: string; description: string }
+      output: { cardId: string }
+    }
+    'projects.list': { output: Project[] }
+    'card.start': {
+      input: { cardId: string; projectId: string; hostId: string | null; agent: string; baseBranch?: string }
+      output: { workspaceId: string; existing: boolean }
+    }
+    'workspace.open': { input: { workspaceId: string }; output: { ok: true } }
+  }
+}

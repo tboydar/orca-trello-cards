@@ -1,0 +1,102 @@
+// No build step: Orca strips the types and compiles the JSX when the panel loads.
+import {
+  Box, Button, Callout, env, Heading, IconButton, Image, Input, read, Row, set, Spinner, Stack, Text
+} from 'orca'
+import { BoardScreen } from './board-screen'
+import { CardScreen } from './card-screen'
+import { t } from './i18n'
+import {
+  authorize, busy, card, connect, disconnect, error, notice, refresh, session, start, tokenDraft
+} from './state'
+
+export function setup(): void {
+  void start()
+}
+
+function ConnectScreen({ canStoreToken }: { canStoreToken: boolean }) {
+  if (!canStoreToken) {
+    return (
+      <Callout tone="warning" title={t('No secure storage')}>
+        {t("Orca cannot reach this computer's key store, so the panel will not save a Trello token.")}
+      </Callout>
+    )
+  }
+  return (
+    <Box background="card" border radius="lg" padding="lg" gap="md">
+      <Heading level={2}>{t('Connect your Trello account')}</Heading>
+      <Text size="sm">
+        {t('1. Allow access in your browser, then copy the token Trello shows.')}
+      </Text>
+      <Button icon="open-external" variant="outline" onPress={authorize}>
+        {t('Open Trello')}
+      </Button>
+      <Text size="sm">{t('2. Paste the token here.')}</Text>
+      <Input
+        label={t('Trello token')}
+        labelHidden
+        type="password"
+        value={read(tokenDraft)}
+        onChange={(value) => set(tokenDraft, value)}
+        onSubmit={connect}
+      />
+      <Button onPress={connect} disabled={read(busy) !== null || !read(tokenDraft).trim()}>
+        {t('Connect')}
+      </Button>
+      <Text muted size="xs">
+        {t(
+          'The token can read and change your boards. It is stored encrypted on this computer and sent only to Trello. Unofficial plugin, not affiliated with Trello or Atlassian.'
+        )}
+      </Text>
+    </Box>
+  )
+}
+
+export default function Panel() {
+  const now = read(session)
+  const working = read(busy)
+  const failure = read(error)
+  const message = read(notice)
+  return (
+    <Stack gap="md">
+      <Image src={`assets/band-${env.theme.colorScheme}.png`} alt="" size="full" rounded />
+      <Row justify="between">
+        <Row gap="sm">
+          <Image src="assets/icon.png" alt="" size="xs" />
+          <Heading>{t('Trello Cards')}</Heading>
+        </Row>
+        <Row gap="xs">
+          {working ? <Spinner label={working} labelHidden /> : null}
+          {now?.connected ? (
+            <>
+              <IconButton
+                icon="refresh"
+                label={t('Refresh')}
+                variant="ghost"
+                disabled={working !== null}
+                onPress={refresh}
+              />
+              <IconButton
+                icon="plug"
+                label={t('Disconnect {name}', { name: now.name ?? 'Trello' })}
+                variant="ghost"
+                disabled={working !== null}
+                onPress={disconnect}
+              />
+            </>
+          ) : null}
+        </Row>
+      </Row>
+      {failure ? <Callout tone="danger">{failure}</Callout> : null}
+      {message ? <Callout tone="success">{message}</Callout> : null}
+      {now === null ? (
+        failure ? <Button onPress={start}>{t('Try again')}</Button> : null
+      ) : !now.connected ? (
+        <ConnectScreen canStoreToken={now.canStoreToken} />
+      ) : read(card) ? (
+        <CardScreen />
+      ) : (
+        <BoardScreen />
+      )}
+    </Stack>
+  )
+}

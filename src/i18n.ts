@@ -1,0 +1,94 @@
+import { env } from 'orca'
+
+/** Traditional Chinese by English text. The worker's messages are here too; it has no locale. */
+const zh: Record<string, string> = {
+  'Trello Cards': 'Trello 卡片',
+  Refresh: '重新整理',
+  'Disconnect {name}': '中斷 {name} 的連線',
+  'Try again': '再試一次',
+  'No secure storage': '沒有安全的儲存空間',
+  "Orca cannot reach this computer's key store, so the panel will not save a Trello token.":
+    'Orca 無法使用這台電腦的金鑰儲存功能，因此不會儲存 Trello token。',
+  'Connect your Trello account': '連接你的 Trello 帳號',
+  '1. Allow access in your browser, then copy the token Trello shows.':
+    '1. 在瀏覽器允許存取，再複製 Trello 顯示的 token。',
+  'Open Trello': '開啟 Trello',
+  '2. Paste the token here.': '2. 把 token 貼在這裡。',
+  'Trello token': 'Trello token',
+  Connect: '連接',
+  'The token can read and change your boards. It is stored encrypted on this computer and sent only to Trello. Unofficial plugin, not affiliated with Trello or Atlassian.':
+    '這個 token 可以讀取和修改你的看板。它會加密存在這台電腦，只傳給 Trello。本外掛為非官方作品，與 Trello、Atlassian 無關。',
+  'No open boards': '沒有開啟中的看板',
+  'Create a board in Trello, then refresh.': '請先在 Trello 建立看板，再重新整理。',
+  Board: '看板',
+  'Search cards': '搜尋卡片',
+  'Only my cards': '只看我的卡片',
+  'This board is large. Only the first {count} cards are shown.':
+    '這個看板很大，只顯示前 {count} 張卡片。',
+  'No cards': '沒有卡片',
+  'Due {date}': '{date} 到期',
+  'Done, was due {date}': '已完成，原訂 {date}',
+  'New card': '新增卡片',
+  'Add to list': '加入列表',
+  Title: '標題',
+  Description: '說明',
+  'Add card': '新增',
+  'Card added.': '卡片已新增。',
+  'Back to board': '回到看板',
+  'Open in Trello': '在 Trello 開啟',
+  List: '列表',
+  Members: '成員',
+  'No description': '沒有說明',
+  Attachments: '附件',
+  Comments: '留言',
+  'Someone': '某位成員',
+  'Older comments are in Trello.': '更早的留言請到 Trello 查看。',
+  'Start an agent': '交給 agent',
+  'Creates a workspace and sends the card text to the agent.':
+    '建立工作區，並把卡片內容交給 agent。',
+  'Add a Git project to Orca to start an agent from this card.':
+    '請先在 Orca 加入 Git 專案，才能從卡片啟動 agent。',
+  Project: '專案',
+  'Start from branch': '起始 branch',
+  'Project default': '專案預設值',
+  Agent: 'Agent',
+  'Start agent': '開始工作',
+  'Open workspace': '開啟工作區',
+  'This card has a workspace.': '這張卡片已有工作區。',
+  Loading: '載入中',
+  Connecting: '連接中',
+  Disconnecting: '中斷連線中',
+  Refreshing: '重新整理中',
+  'Loading board': '載入看板中',
+  'Loading card': '載入卡片中',
+  'Moving card': '移動卡片中',
+  'Adding card': '新增卡片中',
+  'Creating workspace': '建立工作區中',
+  'Opening workspace': '開啟工作區中',
+  'Something went wrong.': '發生錯誤。',
+  'Disconnected from Trello.': '已中斷 Trello 連線。',
+  'Token removed from this computer, but Trello could not be told. Revoke it in your Trello account settings.':
+    'token 已從這台電腦刪除，但無法通知 Trello。請到 Trello 帳號設定撤銷。',
+  'This card already has a workspace.': '這張卡片已經有工作區了。',
+  'Workspace created.': '工作區已建立。',
+  'That does not look like a Trello token. Copy the whole token.':
+    '這看起來不是 Trello token，請複製完整的 token。',
+  'Could not reach Trello. Check your connection and try again.':
+    '無法連上 Trello，請檢查網路後再試一次。',
+  'Trello no longer accepts this connection. Connect again.':
+    'Trello 已不接受這個連線，請重新連接。',
+  'Your Trello account is not allowed to do that.': '你的 Trello 帳號沒有這項權限。',
+  'Trello could not find that. It may have been deleted.': 'Trello 找不到這個項目，可能已被刪除。',
+  'Trello is limiting requests. Try again in a few seconds.':
+    'Trello 暫時限制請求次數，請過幾秒再試。',
+  'Connect your Trello account first.': '請先連接 Trello 帳號。',
+  'A workspace for this card is already being created.': '這張卡片的工作區正在建立中。'
+}
+
+/** Orca's language is Traditional Chinese (`zh-TW`, `zh-Hant`, `zh-HK`), not Simplified. */
+const traditional = () => /^zh-(tw|hk|mo|hant)/i.test(env.locale)
+
+export function t(text: string, values: Record<string, string | number> = {}): string {
+  const found = (traditional() && zh[text]) || text
+  return found.replace(/\{(\w+)\}/g, (whole, key: string) => String(values[key] ?? whole))
+}

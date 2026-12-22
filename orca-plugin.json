@@ -1,0 +1,43 @@
+{
+  "manifestVersion": 2,
+  "id": "trello-cards",
+  "name": "Trello Cards",
+  "version": "0.1.0",
+  "description": "Unofficial Trello panel: browse a board in Orca's sidebar, move cards between lists, and start a coding agent on a card in its own workspace. Not affiliated with Trello or Atlassian.",
+  "author": { "name": "tboydar", "url": "https://github.com/tboydar" },
+  "repository": "https://github.com/tboydar/orca-trello-cards",
+  "license": "MIT",
+  "icon": "assets/icon.png",
+  "cover": {
+    "path": "assets/cover.png",
+    "alt": "Trello Cards in Orca's sidebar: a sample board and an open card, framed by Taiwanese floral tiles."
+  },
+  "screenshots": [
+    { "path": "assets/screenshot-dark.png", "alt": "A sample board and an open card with its checklist, in a dark theme.", "theme": "dark" },
+    { "path": "assets/screenshot-light.png", "alt": "A sample board and an open card with its checklist, in a light theme.", "theme": "light" }
+  ],
+  "engines": { "orca": ">=1.4.276" },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "trello-cards",
+        "title": "Trello Cards",
+        "icon": "layers",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ],
+    "mcpServers": [{ "name": "trello", "url": "https://mcp.trello.com/v1" }]
+  },
+  "capabilities": [
+    { "kind": "storage:own" },
+    { "kind": "secrets:own" },
+    { "kind": "workspace:read" },
+    { "kind": "workspace:write" },
+    { "kind": "workspace:create" },
+    { "kind": "agent:launch" }
+  ]
+}
