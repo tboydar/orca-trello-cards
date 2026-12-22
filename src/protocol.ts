@@ -55,9 +55,10 @@ declare module 'orca' {
     /** `truncated` when Orca has more projects than it listed. */
     'projects.list': { output: { projects: Project[]; truncated: boolean } }
     'card.start': {
-      input: { cardId: string; projectId: string; hostId: string | null; agent: string; baseBranch?: string; prompt: string }
+      input: { cardId: string; projectId: string; hostId: string | null; agent: string; baseBranch?: string; prompt: string; surface: 'chat' | 'terminal' }
       /** `conflict` when the card changed after `prompt` was read. */
-      output: { workspaceId: string; existing: boolean }
+      /** `surface` is where the agent really started; null when it already had. */
+      output: { workspaceId: string; existing: boolean; surface: 'chat' | 'terminal' | null }
     }
     /** Forgets the card's workspace; the workspace itself stays. */
     'card.unlink': { input: { cardId: string }; output: { ok: true } }

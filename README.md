@@ -38,6 +38,11 @@ a token.
 | `workspace:read`, `workspace:write` | Listing projects, opening a card's workspace |
 | `workspace:create`, `agent:launch` | Start agent |
 
+Agents open in Orca's Chat UI unless you choose **Terminal**. Orca's plugin API can only start terminals, so
+for a chat the plugin runs Orca's own `orca` command on this computer, without a shell. Where that cannot
+work (projects on SSH hosts, Windows for now, or an agent without a chat), the agent starts in a terminal
+and the panel says so.
+
 Like every Orca plugin with a worker, it runs Node.js code with your user account's access.
 Starting an agent sends it the card's title, description and checklists, not its comments or
 attachments; the panel shows the exact text first. Anyone who can edit the card can change it, so read it

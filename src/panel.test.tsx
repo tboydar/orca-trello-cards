@@ -48,7 +48,7 @@ test('moves a card and starts an agent', async () => {
     requests: {
       ...base,
       'card.move': (input) => (sent.push(input), { ok: true as const }),
-      'card.start': (input) => (sent.push(input), { workspaceId: 'w1', existing: false })
+      'card.start': (input) => (sent.push(input), { workspaceId: 'w1', existing: false, surface: 'chat' })
     }
   })
   const shown = await mount(panel, { host })
@@ -58,7 +58,7 @@ test('moves a card and starts an agent', async () => {
   await shown.press({ type: 'Button', text: 'Start agent' })
   assert.deepEqual(sent, [
     { cardId: ids.card, listId: ids.doing },
-    { prompt: 'Work on this Trello card', cardId: ids.card, projectId: 'p1', hostId: 'local', agent: 'claude', baseBranch: 'dev' }
+    { surface: 'chat', prompt: 'Work on this Trello card', cardId: ids.card, projectId: 'p1', hostId: 'local', agent: 'claude', baseBranch: 'dev' }
   ])
   assert.ok(shown.find({ type: 'Button', text: 'Open workspace' }))
   assert.deepEqual(shown.errors, [])
@@ -181,7 +181,7 @@ test('an agent that did not start can be retried in its workspace, without a pro
       ...base,
       'card.get': () => ({ ...detail, workspaceId: pending ? 'w1' : null, agentPending: pending }),
       'card.start': () => {
-        if (pending) return { workspaceId: 'w1', existing: false }
+        if (pending) return { workspaceId: 'w1', existing: false, surface: 'chat' }
         pending = true
         throw hostError('action_failed', 'The workspace is ready, but the agent did not start.\nclaude: not found')
       }

@@ -1,5 +1,6 @@
 import type { OrcaWorkerApi } from 'orca/worker'
 import './protocol'
+import { createWithChat, launchChat, type Surface } from './chat'
 import { cardPrompt, workspaceName } from './prompt'
 import { fail, requireId, requireToken, trello } from './trello'
 
@@ -156,7 +157,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         orca.storage.get(pendingKey(cardId))
       ])
       if (linked && !pending) {
-        return { workspaceId: linked, existing: true }
+        return { workspaceId: linked, existing: true, surface: null }
       }
       const { token, member } = await session()
       const card = await trello.card(token, member.id, cardId)
@@ -170,6 +171,8 @@ export default function activate(orca: OrcaWorkerApi): void {
       if (signal.aborted) {
         throw fail('cancelled', 'The panel closed, so no agent was started.')
       }
+      // Orca runs chats on this computer only.
+      const wantsChat = input.surface === 'chat' && (input.hostId ?? 'local') === 'local'
       const save = async (id: string) => {
         const link: Link = { id, hostId: input.hostId ?? 'local' }
         await orca.storage.set(linkKey(cardId), link)
@@ -183,13 +186,19 @@ export default function activate(orca: OrcaWorkerApi): void {
       }
 
       if (linked) {
-        await orca.host
-          .call('agent.launch', { workspaceId: linked, agent: input.agent, prompt })
-          .catch((error) => {
-            throw notStarted(error)
-          })
+        let surface: Surface = 'terminal'
+        try {
+          const chat = wantsChat ? await launchChat(linked, input.agent, prompt) : null
+          if (chat) {
+            surface = chat.surface
+          } else {
+            await orca.host.call('agent.launch', { workspaceId: linked, agent: input.agent, prompt })
+          }
+        } catch (error) {
+          throw notStarted(error)
+        }
         await orca.storage.delete(pendingKey(cardId))
-        return { workspaceId: linked, existing: false }
+        return { workspaceId: linked, existing: false, surface }
       }
 
       if (!input.projectId) {
@@ -202,17 +211,26 @@ export default function activate(orca: OrcaWorkerApi): void {
       // Written first, so storage that cannot save stops this before anything is created.
       await orca.storage.set(pendingKey(cardId), true)
       try {
+        const baseBranch = input.baseBranch?.trim()
+        const chat = wantsChat
+          ? await createWithChat({ projectId: input.projectId, name, agent: input.agent, prompt, baseBranch })
+          : null
+        if (chat) {
+          await save(chat.workspaceId)
+          await orca.storage.delete(pendingKey(cardId))
+          return { ...chat, existing: false }
+        }
         const { workspaceId } = await orca.host.call('workspace.create', {
           projectId: input.projectId,
           ...(input.hostId ? { hostId: input.hostId } : {}),
-          ...(input.baseBranch?.trim() ? { baseBranch: input.baseBranch.trim() } : {}),
+          ...(baseBranch ? { baseBranch } : {}),
           name,
           agent: input.agent,
           prompt
         })
         await save(workspaceId)
         await orca.storage.delete(pendingKey(cardId))
-        return { workspaceId, existing: false }
+        return { workspaceId, existing: false, surface: 'terminal' as const }
       } catch (error) {
         // The workspace can exist even so: Orca's error then names it. Only new ones count, so
         // another workspace is never taken for this card's.

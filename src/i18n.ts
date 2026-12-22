@@ -101,7 +101,15 @@ const zh: Record<string, string> = {
     '內容太多，有些項目沒有顯示。完整內容請到 Trello 查看。',
   'Files open in your browser, where you may need to sign in to Trello.':
     '檔案會在瀏覽器開啟，可能需要先登入 Trello。',
-  'Workspace created.': '工作區已建立。',
+  'Agent started in a chat.': 'agent 已在對話中啟動。',
+  'Agent started in a terminal.': 'agent 已在終端機啟動。',
+  'A chat could not be opened here, so the agent started in a terminal.':
+    '這裡無法開啟對話，因此 agent 改在終端機啟動。',
+  'Open in': '開啟方式',
+  Chat: '對話',
+  Terminal: '終端機',
+  'Orca gave no clear answer.': 'Orca 沒有明確回應。',
+  'A branch or agent name cannot start with a dash.': 'branch 或 agent 名稱不能以「-」開頭。',
   'That does not look like a Trello token. Copy the whole token.':
     '這看起來不是 Trello token，請複製完整的 token。',
   'Could not reach Trello. Check your connection and try again.':

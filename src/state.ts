@@ -21,6 +21,8 @@ export const moreProjects = atom(false)
 export const projectKey = atom('projectKey', '', { persist: 'plugin' })
 export const agent = atom('agent', 'claude', { persist: 'plugin' })
 /** Empty means the project's own default. Not kept: it belongs to one project. */
+/** Where a new agent opens. */
+export const surface = atom<'chat' | 'terminal'>('surface', 'chat', { persist: 'plugin' })
 export const baseBranch = atom('')
 export const newCard = atom({ listId: '', name: '', description: '' })
 export const search = atom('')
@@ -235,9 +237,9 @@ export const startAgent = () =>
     if (!current || (!project && !current.agentPending)) {
       return
     }
-    const { workspaceId, existing } = await plugin.request(
+    const { workspaceId, existing, surface: opened } = await plugin.request(
       'card.start',
-      { prompt: current.prompt, cardId: current.id, projectId: project?.id ?? '', hostId: project?.hostId ?? null, agent: read(agent), baseBranch: read(baseBranch) },
+      { prompt: current.prompt, cardId: current.id, projectId: project?.id ?? '', hostId: project?.hostId ?? null, agent: read(agent), baseBranch: read(baseBranch), surface: read(surface) },
       // Creating a worktree also runs the project's setup.
       { timeoutMs: 120_000 }
     ).catch(async (failure: { code?: string }) => {
@@ -248,7 +250,18 @@ export const startAgent = () =>
         : failure
     })
     changeCard(current.id, (now) => ({ ...now, workspaceId, agentPending: false }))
-    set(notice, t(existing ? 'This card already has a workspace.' : 'Workspace created.'))
+    set(
+      notice,
+      t(
+        existing
+          ? 'This card already has a workspace.'
+          : opened === 'chat'
+            ? 'Agent started in a chat.'
+            : read(surface) === 'chat'
+              ? 'A chat could not be opened here, so the agent started in a terminal.'
+              : 'Agent started in a terminal.'
+      )
+    )
   })
 
 export const openWorkspace = () =>

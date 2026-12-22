@@ -1,4 +1,5 @@
 import { afterEach, assert, hostError, mockHost, mountWorker, test } from 'orca/testing'
+import { cli } from './chat'
 import { ids, token } from './fixtures'
 import { cardPrompt, workspaceName } from './prompt'
 import { API_KEY, deps } from './trello'
@@ -142,7 +143,7 @@ function startHost(agentFails = () => false, truncated = false) {
     }
   })
 }
-const startInput = { cardId: ids.card, projectId: 'p1', hostId: 'local', agent: 'claude', baseBranch: 'dev' }
+const startInput = { cardId: ids.card, projectId: 'p1', hostId: 'local', agent: 'claude', baseBranch: 'dev', surface: 'terminal' as const }
 
 test('starts one workspace per card and reuses it', async () => {
   fakeTrello({ [`GET /cards/${ids.card}`]: { body: rawCard } })
@@ -152,7 +153,7 @@ test('starts one workspace per card and reuses it', async () => {
   const input = { ...startInput, prompt }
   const results = await Promise.allSettled([worker.request('card.start', input), worker.request('card.start', input)])
   assert.deepEqual(results.map((result) => result.status).sort(), ['fulfilled', 'rejected'])
-  assert.deepEqual(await worker.request('card.start', input), { workspaceId: 'w1', existing: true })
+  assert.deepEqual(await worker.request('card.start', input), { workspaceId: 'w1', existing: true, surface: null })
   assert.match(prompt, /Broken/)
   assert.deepEqual(host.callsOf('workspace.create'), [
     { projectId: 'p1', hostId: 'local', baseBranch: 'dev', name: 'trello-12-fix-login-redirect', agent: 'claude', prompt }
@@ -191,6 +192,69 @@ test('keeps the link while the host is offline, and drops it once the workspace 
   assert.equal((await worker.request('card.get', { cardId: ids.card })).workspaceId, 'w9')
   workspaces = [{ ...row, hostId: 'ssh:box' }]
   assert.equal((await worker.request('card.get', { cardId: ids.card })).workspaceId, null)
+  await worker.deactivate()
+})
+
+test('opens a chat through the orca command, with the card text as one argument', async () => {
+  fakeTrello({ [`GET /cards/${ids.card}`]: { body: rawCard } })
+  const calls: string[][] = []
+  cli.run = async (args) => {
+    calls.push(args)
+    return JSON.stringify({
+      ok: true,
+      result: { worktree: { identity: { key: 'wt2:local:n1' } }, launch: { outcome: { kind: 'structured' } } }
+    })
+  }
+  const host = startHost()
+  const worker = await mountWorker(main, { host })
+  const { prompt } = await worker.request('card.get', { cardId: ids.card })
+  const chat = { ...startInput, prompt, surface: 'chat' as const }
+  assert.deepEqual(await worker.request('card.start', chat), {
+    workspaceId: 'identity:wt2:local:n1', existing: false, surface: 'chat'
+  })
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0]![calls[0]!.indexOf('--prompt') + 1], prompt)
+  assert.deepEqual(calls[0]!.slice(-3), ['--surface', 'chat', '--json'])
+  assert.equal(host.callsOf('workspace.create').length, 0)
+  await worker.deactivate()
+})
+
+test('falls back to a terminal only when no chat was begun', async () => {
+  fakeTrello({ [`GET /cards/${ids.card}`]: { body: rawCard } })
+  const refused = (code: string) => JSON.stringify({ ok: false, error: { code, message: 'No.' } })
+  for (const [answer, creates] of [
+    [null, 1],
+    [refused('agent_launch_surface_unavailable'), 1],
+    [refused('runtime_timeout'), 0]
+  ] as const) {
+    cli.run = async () => answer
+    const host = startHost()
+    const worker = await mountWorker(main, { host })
+    const { prompt } = await worker.request('card.get', { cardId: ids.card })
+    const started = worker.request('card.start', { ...startInput, prompt, surface: 'chat' })
+    if (creates) {
+      assert.equal((await started).surface, 'terminal')
+    } else {
+      await assert.rejects(started, /No\./)
+    }
+    assert.equal(host.callsOf('workspace.create').length, creates)
+    await worker.deactivate()
+  }
+})
+
+test('never opens a chat for another host, and refuses a branch that looks like a flag', async () => {
+  fakeTrello({ [`GET /cards/${ids.card}`]: { body: rawCard } })
+  let ran = 0
+  cli.run = async () => {
+    ran += 1
+    return null
+  }
+  const worker = await mountWorker(main, { host: startHost() })
+  const { prompt } = await worker.request('card.get', { cardId: ids.card })
+  const chat = { ...startInput, prompt, surface: 'chat' as const }
+  await assert.rejects(worker.request('card.start', { ...chat, baseBranch: '--run-hooks' }), /dash/)
+  assert.equal((await worker.request('card.start', { ...chat, hostId: 'ssh:box' })).surface, 'terminal')
+  assert.equal(ran, 0)
   await worker.deactivate()
 })
 

@@ -7,7 +7,7 @@ import { t } from './i18n'
 import type { CardDetail } from './protocol'
 import {
   agent, baseBranch, board, busy, card, cardTab, closeCard, keyOf, moreProjects, moveCard, openFailed, openWorkspace,
-  projectKey, projects, startAgent, unlinkWorkspace
+  projectKey, projects, startAgent, surface, unlinkWorkspace
 } from './state'
 
 const AGENTS = [
@@ -65,6 +65,16 @@ function AgentFields() {
         disabled={working !== null}
         options={AGENTS}
         onChange={(value) => set(agent, value)}
+      />
+      <Select
+        label={t('Open in')}
+        value={read(surface)}
+        disabled={working !== null}
+        options={[
+          { value: 'chat', label: t('Chat') },
+          { value: 'terminal', label: t('Terminal') }
+        ]}
+        onChange={(value) => set(surface, value === 'terminal' ? 'terminal' : 'chat')}
       />
       <Collapsible title={t('What the agent gets')}>
         <CodeView label={t('What the agent gets')} code={read(card)?.prompt ?? ''} wrap maxHeight="sm" />
