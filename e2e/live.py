@@ -105,6 +105,16 @@ def main():
         agents = next(r for r in rows if "identity:" + r["identity"]["key"] == workspace)["agents"]
         chats = [x["address"].startswith("orca_session_id:") for x in agents]
         check(f"exactly one agent runs, in a {a.surface}", chats == [a.surface == "chat"])
+        if a.surface == "chat":
+            # A chat can be listed as working although its agent was never started.
+            answered = False
+            for _ in range(20):
+                out = subprocess.run(["orca", "agent", "read", agents[0]["orcaSessionId"], "--json"], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=30).stdout
+                answered = any(e.get("role") != "user" for e in json.loads(out)["result"]["entries"])
+                if answered:
+                    break
+                time.sleep(2)
+            check("the agent answers in the chat", answered)
     print("card", card)
 
 try:

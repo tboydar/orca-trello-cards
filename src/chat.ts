@@ -56,7 +56,8 @@ export async function runCommand(command: string | null, args: string[]): Promis
 
 /** Replaced in tests. */
 export const cli = {
-  run: (args: string[]) => runCommand(commandPath(process.platform, process.resourcesPath), args)
+  run: (args: string[]) => runCommand(commandPath(process.platform, process.resourcesPath), args),
+  wait: (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 }
 
 const startedBy = (launch: Launch | undefined): Started => ({
@@ -153,4 +154,60 @@ export async function launchChat(
     'agent', 'launch', '--worktree', workspaceId, '--agent', plain(agent), '--prompt', prompt
   ])
   return result ? startedBy(result.outcome ? result : result.launch) : null
+}
+
+const LOOK_EVERY_MS = 1_500
+/** Looks at a silent chat before it is woken, and in all. */
+const LOOKS_BEFORE_WAKING = 3
+const LOOKS = 15
+
+/** What a command that only reads or sends answers, or null when it fails. */
+async function result<T>(args: string[]): Promise<T | null> {
+  const out = await cli.run([...args, '--json'])
+  try {
+    const reply = JSON.parse(out ?? '') as { ok: boolean; result?: T }
+    return reply.ok ? (reply.result ?? null) : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Orca saves a chat's first message, then opens its tab, then starts the agent. If the tab fails, it
+ * reports an unknown outcome and the message waits for good. Any further message sets the chat going,
+ * the first one first. Only the one chat that holds this card is woken, so no second agent can start.
+ * True once the agent is seen to work.
+ */
+export async function wakeChat(workspaceId: string, prompt: string): Promise<boolean> {
+  type Entry = { kind?: string; role?: string; text?: string }
+  const read = (id: string) =>
+    result<{ state?: string; entries?: Entry[] }>(['agent', 'read', id])
+  const listed = await result<{ agents?: { kind?: string; orcaSessionId?: string }[] }>([
+    'agent', 'list', '--worktree', workspaceId
+  ])
+  const chats = (listed?.agents ?? []).filter((agent) => agent.kind === 'chat')
+  const id = chats[0]?.orcaSessionId
+  if (chats.length !== 1 || !id) {
+    return false
+  }
+  let silent = 0
+  let woken = false
+  for (let look = 0; look < LOOKS; look += 1) {
+    const chat = await read(id)
+    const entries = chat?.entries ?? []
+    if (chat && entries[0]?.text?.trim() !== prompt.trim()) {
+      return false
+    }
+    if (entries.some((entry) => entry.role !== 'user')) {
+      return true
+    }
+    // A chat that is starting has a state; one that was never started has none.
+    silent = chat && !chat.state ? silent + 1 : 0
+    if (!woken && silent >= LOOKS_BEFORE_WAKING) {
+      woken = true
+      await result(['agent', 'send', id, 'Please start on the card above.'])
+    }
+    await cli.wait(LOOK_EVERY_MS)
+  }
+  return false
 }

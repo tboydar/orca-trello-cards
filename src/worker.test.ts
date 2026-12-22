@@ -301,6 +301,7 @@ test('asks again about a launch Orca lost track of, and never starts it afresh',
   for (const recovers of [true, false]) {
     const calls: string[][] = []
     const host = startHost()
+    cli.wait = async () => {}
     cli.run = async (args) => {
       calls.push(args)
       if (calls.length === 1) {
@@ -321,7 +322,8 @@ test('asks again about a launch Orca lost track of, and never starts it afresh',
       assert.deepEqual([now.workspaceId, now.agentPending], ['w9', false])
     }
     assert.ok(calls.length > 1)
-    assert.ok(calls.slice(1).every((args) => args.slice(-2).join(' ') === '--retry-launch op1'))
+    const launches = calls.filter((args) => args[0] === 'worktree')
+    assert.ok(launches.slice(1).every((args) => args.slice(-2).join(' ') === '--retry-launch op1'))
     assert.equal(host.callsOf('agent.launch').length, 0)
     await worker.deactivate()
   }
@@ -341,6 +343,69 @@ test('never opens a chat for another host, and refuses a branch that looks like 
   assert.equal((await worker.request('card.start', { ...chat, hostId: 'ssh:box' })).surface, 'terminal')
   assert.equal(ran, 0)
   await worker.deactivate()
+})
+
+test('wakes a chat Orca saved but never started, once, and never starts another', async () => {
+  fakeTrello({ [`GET /cards/${ids.card}`]: { body: rawCard } })
+  const unknown = JSON.stringify({
+    ok: false,
+    error: { code: 'agent_session_operation_unknown', message: 'Unknown.', data: { operationId: 'op1', cause: 'tab' } }
+  })
+  const reply = (result: object) => JSON.stringify({ ok: true, result })
+  // What the chat does by itself, and after it is sent a message.
+  for (const [alone, woken, sends, fine] of [
+    ['stuck', 'answers', 1, true],
+    ['answers', 'answers', 0, true],
+    ['starting', 'starting', 0, false],
+    ['stuck', 'stuck', 1, false],
+    ['other card', 'other card', 0, false],
+    ['two', 'two', 0, false]
+  ] as const) {
+    const host = startHost()
+    const worker = await mountWorker(main, { host })
+    const { prompt } = await worker.request('card.get', { cardId: ids.card })
+    const sent: string[][] = []
+    const launches: string[][] = []
+    cli.wait = async () => {}
+    cli.run = async (args) => {
+      const what = `${args[0]} ${args[1]}`
+      if (what === 'worktree create') {
+        launches.push(args)
+        const made = { id: 'w9', kind: 'worktree', name: 'trello-12-fix-login-redirect', path: '/x', branch: 'x', hostId: 'local', projectId: 'p1' }
+        host.respond('workspace.list', { workspaces: [made], truncated: false })
+        return unknown
+      }
+      const now = sent.length ? woken : alone
+      if (what === 'agent list') {
+        assert.equal(args[args.indexOf('--worktree') + 1], 'w9')
+        const chat = { orcaSessionId: 's1', kind: 'chat' }
+        return reply({ agents: [{ kind: 'terminal' }, chat, ...(now === 'two' ? [{ ...chat, orcaSessionId: 's2' }] : [])] })
+      }
+      if (what === 'agent read') {
+        const user = { kind: 'message', role: 'user', text: now === 'other card' ? 'Something else' : prompt }
+        return reply({
+          entries: now === 'answers' ? [user, { kind: 'message', role: 'assistant', text: 'On it.' }] : [user],
+          ...(now === 'starting' ? { state: 'working' } : {})
+        })
+      }
+      assert.equal(what, 'agent send')
+      assert.equal(args[2], 's1')
+      sent.push(args)
+      return reply({ status: 'accepted' })
+    }
+    const started = worker.request('card.start', { ...startInput, prompt, surface: 'chat' })
+    if (fine) {
+      assert.deepEqual(await started, { workspaceId: 'w9', existing: false, surface: 'chat', promptSent: true })
+    } else {
+      await assert.rejects(started, /could not confirm/)
+    }
+    assert.equal(sent.length, sends, `${alone}, ${woken}`)
+    assert.equal(launches.filter((args) => !args.includes('--retry-launch')).length, 1)
+    assert.equal(host.callsOf('workspace.create').length + host.callsOf('agent.launch').length, 0)
+    const now = await worker.request('card.get', { cardId: ids.card })
+    assert.deepEqual([now.workspaceId, now.agentPending], ['w9', false])
+    await worker.deactivate()
+  }
 })
 
 test('a retry on another host stays in a terminal', async () => {

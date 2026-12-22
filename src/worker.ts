@@ -1,6 +1,6 @@
 import type { OrcaWorkerApi } from 'orca/worker'
 import './protocol'
-import { createWithChat, launchChat, UnknownOutcome, type Started } from './chat'
+import { createWithChat, launchChat, UnknownOutcome, wakeChat, type Started } from './chat'
 import { cardPrompt, workspaceName } from './prompt'
 import { fail, requireId, requireToken, trello } from './trello'
 
@@ -195,6 +195,18 @@ export default function activate(orca: OrcaWorkerApi): void {
       const save = async (id: string) => {
         await orca.storage.set(linkKey(cardId), { id, hostId } satisfies Link)
       }
+      /** A chat Orca lost track of may only need waking. Null when it is not seen to work. */
+      const woken = async (error: unknown, workspaceId: string) => {
+        if (!(error instanceof UnknownOutcome)) {
+          return null
+        }
+        orca.log(`Orca lost track of the chat: ${error.message}`)
+        if (!(await wakeChat(workspaceId, prompt))) {
+          return null
+        }
+        await orca.storage.delete(pendingKey(cardId))
+        return { workspaceId, existing: false, surface: 'chat' as const, promptSent: true }
+      }
       /** Settles what the card remembers after a failed start, and says what to do. */
       const notStarted = async (error: unknown) => {
         orca.log(`The agent did not start cleanly: ${(error as Error).message}`)
@@ -222,6 +234,10 @@ export default function activate(orca: OrcaWorkerApi): void {
             await orca.host.call('agent.launch', { workspaceId: linked, agent: input.agent, prompt })
           }
         } catch (error) {
+          const chat = await woken(error, linked)
+          if (chat) {
+            return chat
+          }
           throw await notStarted(error)
         }
         await orca.storage.delete(pendingKey(cardId))
@@ -307,6 +323,10 @@ export default function activate(orca: OrcaWorkerApi): void {
           throw error
         }
         await save(made.id)
+        const chat = await woken(error, made.id)
+        if (chat) {
+          return chat
+        }
         throw await notStarted(error)
       } finally {
         making.delete(name)
