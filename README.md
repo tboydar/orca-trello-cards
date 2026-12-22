@@ -44,10 +44,17 @@ work (projects on SSH hosts, Windows, or an agent without a chat), the agent sta
 panel says so.
 
 Like every Orca plugin with a worker, it runs Node.js code with your user account's access.
-Starting an agent sends it the card's title, description and checklists, not its comments or
-attachments; the panel shows the exact text first. Anyone who can edit the card can change it, so read it
-first on shared boards. If the card changed after you opened it, the panel shows the new text instead of
-starting.
+
+## Before you start an agent
+
+- **Read the card first, above all on shared boards.** The agent gets the card's title, description and
+  checklists, not its comments or attachments, and the panel shows the exact text. Anyone who can edit the
+  card can write instructions in it. The agent runs with the permissions you set in Orca: if it skips
+  permission prompts, it may act on such text without asking you. If the card changed after you opened it,
+  the panel shows the new text instead of starting.
+- **Closing the panel does not stop a start** that has begun. Stop the agent in its workspace.
+- **Orca can lose track of a chat it is opening.** The plugin then wakes that same chat with a short message
+  and never starts a second agent. If it still cannot tell, it asks you to open the workspace and look.
 
 ## Develop
 
