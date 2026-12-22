@@ -10,7 +10,12 @@ An unofficial [Orca](https://orca.dev) plugin. Not affiliated with, or endorsed 
 - Offers Trello's official MCP server (`https://mcp.trello.com/v1`) to your agents. It has its own
   sign-in, under Settings → MCP servers.
 
-Needs Orca 1.4.276 or newer.
+Needs Orca 1.4.276 or newer, on macOS, Windows or Linux. So far it has only been tried on macOS: it uses
+nothing specific to one system, but **Windows and Linux are untested**. Please
+[report what you find](https://github.com/tboydar/orca-trello-cards/issues). On Linux, Orca needs a key
+store such as GNOME Keyring or KWallet to keep your token.
+
+The panel speaks English and Traditional Chinese.
 
 ## Connect
 
@@ -34,9 +39,10 @@ a token.
 | `workspace:create`, `agent:launch` | Start agent |
 
 Like every Orca plugin with a worker, it runs Node.js code with your user account's access.
-Starting an agent sends it the card's title, description and checklists, not its comments or attachments. Anyone who can edit the card
-can change that text, so read it first on shared boards. If the card
-changed after you opened it, the panel shows the new text instead of starting.
+Starting an agent sends it the card's title, description and checklists, not its comments or
+attachments; the panel shows the exact text first. Anyone who can edit the card can change it, so read it
+first on shared boards. If the card changed after you opened it, the panel shows the new text instead of
+starting.
 
 ## Develop
 

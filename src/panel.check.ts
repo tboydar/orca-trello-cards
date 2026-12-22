@@ -6,7 +6,7 @@ const connected = {
   'boards.list': boards,
   'board.get': view,
   'card.get': detail,
-  'projects.list': projects
+  'projects.list': { projects, truncated: false }
 }
 export default defineCheck({
   disconnected: { results: { 'secrets.protection': { status: 'os-keyring' } } },

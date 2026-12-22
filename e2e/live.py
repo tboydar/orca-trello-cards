@@ -41,8 +41,14 @@ def visible(on):
 def act(name, *steps):
     visible(False)
     time.sleep(1)
-    shot = orca("shot", KEY, "--act", json.dumps(steps, ensure_ascii=False), "--out", str(OUT / f"{name}.png"))
-    bad = [a for a in shot.get("actions") or [] if not a["ok"]]
+    # The first step waits for the panel to load. Nothing has been pressed until it works, so it can repeat.
+    for _ in range(5):
+        shot = orca("shot", KEY, "--act", json.dumps(steps, ensure_ascii=False), "--out", str(OUT / f"{name}.png"))
+        done = shot.get("actions") or []
+        if not done or done[0]["ok"]:
+            break
+        time.sleep(2)
+    bad = [a for a in done if not a["ok"]]
     if bad or shot.get("errors"):
         sys.exit(f"{name}: {bad} {shot.get('errors')}")
 
@@ -66,7 +72,7 @@ def main():
     check("the board is open", any(b["id"] == board for b in worker("boards.list")))
     before = worker("board.get", {"boardId": board})
     check("the board has two lists and no card with this title", len(before["lists"]) > 1 and all(c["name"] != a.title for c in before["cards"]))
-    project = [p for p in worker("projects.list") if p["name"] == a.project] if a.start else []
+    project = [p for p in worker("projects.list")["projects"] if p["name"] == a.project] if a.start else []
     check("one project has that name", len(project) == 1) if a.start else None
     first, second = before["lists"][:2]
     pick = {"select": {"label": w["board"]}, "value": board}
@@ -89,9 +95,10 @@ def main():
             {"select": {"label": w["agent"]}, "value": a.agent}, *branch, {"press": {"type": "Button", "text": w["start"]}})
         workspace, until = None, time.time() + 45
         while not workspace and time.time() < until:
-            workspace = worker("card.get", {"cardId": card})["workspaceId"]
+            now = worker("card.get", {"cardId": card})
+            workspace = now["workspaceId"] if not now["agentPending"] else None
             time.sleep(2)
-        check("the panel started a workspace for the card", bool(workspace))
+        check("the panel started a workspace and its agent for the card", bool(workspace))
     print("card", card)
 
 try:

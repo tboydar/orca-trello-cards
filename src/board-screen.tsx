@@ -5,7 +5,7 @@ import {
 import { t } from './i18n'
 import type { Card } from './protocol'
 import {
-  board, boardId, boards, busy, chooseBoard, createCard, newCard, onlyMine, openCard, search,
+  board, boardId, boards, busy, chooseBoard, createCard, error, newCard, onlyMine, openCard, search,
   visibleCards
 } from './state'
 
@@ -64,7 +64,8 @@ export function BoardScreen() {
   const cards = read(visibleCards)
   const working = read(busy) !== null
   if (read(boards).length === 0) {
-    return working ? null : (
+    // After a failure the error shows instead: there may well be boards.
+    return working || read(error) ? null : (
       <EmptyState
         icon="layers"
         title={t('No open boards')}

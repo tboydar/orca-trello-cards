@@ -7,7 +7,7 @@ const base = {
   'boards.list': boards,
   'board.get': view,
   'card.get': detail,
-  'projects.list': projects
+  'projects.list': { projects, truncated: false }
 }
 
 test('connects with a pasted token and shows the board', async () => {
@@ -171,6 +171,46 @@ test('going back during a move stays back', async () => {
   await Promise.all([moving, leaving])
   await shown.settled()
   assert.equal(shown.find({ type: 'Button', text: 'Back to board' }), null)
+  await shown.unmount()
+})
+
+test('an agent that did not start can be retried in its workspace, without a project', async () => {
+  let pending = false
+  const host = mockHost({
+    requests: {
+      ...base,
+      'card.get': () => ({ ...detail, workspaceId: pending ? 'w1' : null, agentPending: pending }),
+      'card.start': () => {
+        if (pending) return { workspaceId: 'w1', existing: false }
+        pending = true
+        throw hostError('action_failed', 'The workspace is ready, but the agent did not start.\nclaude: not found')
+      }
+    }
+  })
+  const shown = await mount(panel, { host })
+  await shown.press({ type: 'ListItem', label: 'Fix login redirect' })
+  await shown.press({ type: 'Button', text: 'Start agent' })
+  assert.ok(shown.find({ text: /claude: not found/ }))
+  assert.equal(shown.find({ type: 'Select', label: 'Project' }), null)
+  assert.ok(shown.find({ type: 'Button', text: 'Unlink workspace' }))
+  await shown.press({ type: 'Button', text: 'Start agent' })
+  assert.equal(shown.find({ type: 'Button', text: 'Start agent' }), null)
+  assert.ok(shown.find({ type: 'Button', text: 'Open workspace' }))
+  await shown.unmount()
+})
+
+test('failing to load boards does not claim there are none', async () => {
+  const host = mockHost({
+    requests: {
+      ...base,
+      'boards.list': () => {
+        throw hostError('unavailable', 'Could not reach Trello.')
+      }
+    }
+  })
+  const shown = await mount(panel, { host })
+  assert.equal(shown.find({ type: 'EmptyState' }), null)
+  assert.ok(shown.find({ type: 'IconButton', label: 'Refresh' }))
   await shown.unmount()
 })
 

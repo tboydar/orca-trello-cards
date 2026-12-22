@@ -16,6 +16,7 @@ export const openFailed = atom(false)
 /** The part of the open card that shows. */
 export const cardTab = atom('description')
 export const projects = atom<Project[]>([])
+export const moreProjects = atom(false)
 /** `hostId|projectId`: the same project id can exist on two hosts. */
 export const projectKey = atom('projectKey', '', { persist: 'plugin' })
 export const agent = atom('agent', 'claude', { persist: 'plugin' })
@@ -62,7 +63,9 @@ async function run(label: string, action: () => Promise<void>): Promise<boolean>
     return true
   } catch (caught) {
     const failure = caught as { code?: string; message?: string }
-    set(error, t(failure.message || 'Something went wrong.'))
+    // A second line is what Orca or Trello said, in its own words.
+    const [first, ...rest] = (failure.message || 'Something went wrong.').split('\n')
+    set(error, [t(first!), ...rest].join('\n'))
     if (failure.code === 'consent_required') {
       forgetAccount()
     }
@@ -134,12 +137,23 @@ export const disconnect = () =>
 export const refresh = () =>
   run('Refreshing', async () => {
     await fetchBoards()
-    await reloadCard()
+    if (read(card)) {
+      await Promise.all([reloadCard(), fetchProjects()])
+    }
   })
 
 /** Changes the open card, unless the person has left it meanwhile. */
 function changeCard(id: string, next: (now: CardDetail) => CardDetail): void {
   update(card, (now) => (now?.id === id ? next(now) : now))
+}
+
+async function fetchProjects(): Promise<void> {
+  const { projects: found, truncated } = await plugin.request('projects.list')
+  set(projects, found)
+  set(moreProjects, truncated)
+  if (!found.some((project) => keyOf(project) === read(projectKey))) {
+    set(projectKey, found[0] ? keyOf(found[0]) : '')
+  }
 }
 
 async function reloadCard(): Promise<void> {
@@ -159,14 +173,10 @@ export const chooseBoard = (id: string) =>
 
 export const openCard = (id: string) =>
   run('Loading card', async () => {
-    const [detail, found] = await Promise.all([
+    const [detail] = await Promise.all([
       plugin.request('card.get', { cardId: id }),
-      plugin.request('projects.list')
+      fetchProjects()
     ])
-    set(projects, found)
-    if (!found.some((project) => keyOf(project) === read(projectKey))) {
-      set(projectKey, found[0] ? keyOf(found[0]) : '')
-    }
     set(cardTab, 'description')
     set(openFailed, false)
     set(card, detail)
@@ -222,21 +232,22 @@ export const startAgent = () =>
   run('Creating workspace', async () => {
     const current = read(card)
     const project = read(projects).find((item) => keyOf(item) === read(projectKey))
-    if (!current || !project) {
+    if (!current || (!project && !current.agentPending)) {
       return
     }
     const { workspaceId, existing } = await plugin.request(
       'card.start',
-      { prompt: current.prompt, cardId: current.id, projectId: project.id, hostId: project.hostId, agent: read(agent), baseBranch: read(baseBranch) },
+      { prompt: current.prompt, cardId: current.id, projectId: project?.id ?? '', hostId: project?.hostId ?? null, agent: read(agent), baseBranch: read(baseBranch) },
       // Creating a worktree also runs the project's setup.
       { timeoutMs: 120_000 }
     ).catch(async (failure: { code?: string }) => {
-      if (failure.code === 'conflict') {
-        await reloadCard()
-      }
-      throw failure
+      // The start may have got part of the way, so show what the card has now.
+      await reloadCard().catch(() => undefined)
+      throw failure.code === 'timeout'
+        ? new Error('This is taking long, and the workspace may still be on its way. Refresh in a moment.')
+        : failure
     })
-    changeCard(current.id, (now) => ({ ...now, workspaceId }))
+    changeCard(current.id, (now) => ({ ...now, workspaceId, agentPending: false }))
     set(notice, t(existing ? 'This card already has a workspace.' : 'Workspace created.'))
   })
 
@@ -255,7 +266,7 @@ export const unlinkWorkspace = () =>
     const id = read(card)?.id
     if (id) {
       await plugin.request('card.unlink', { cardId: id })
-      changeCard(id, (now) => ({ ...now, workspaceId: null }))
+      changeCard(id, (now) => ({ ...now, workspaceId: null, agentPending: false }))
       set(openFailed, false)
     }
   })

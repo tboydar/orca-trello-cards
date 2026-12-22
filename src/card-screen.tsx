@@ -1,12 +1,12 @@
 import {
-  Badge, Box, Button, Code, Collapsible, Heading, Input, List, ListItem, Markdown, Progress, read,
+  Badge, Box, Button, CodeView, Collapsible, Heading, Input, List, ListItem, Markdown, Progress, read,
   RelativeTime, Row, Select, set, shell, Stack, Tab, Tabs, Text
 } from 'orca'
 import { dueText, isLate } from './board-screen'
 import { t } from './i18n'
 import type { CardDetail } from './protocol'
 import {
-  agent, baseBranch, board, busy, card, cardTab, closeCard, keyOf, moveCard, openFailed, openWorkspace,
+  agent, baseBranch, board, busy, card, cardTab, closeCard, keyOf, moreProjects, moveCard, openFailed, openWorkspace,
   projectKey, projects, startAgent, unlinkWorkspace
 } from './state'
 
@@ -19,13 +19,10 @@ const AGENTS = [
   { value: 'opencode', label: 'OpenCode' }
 ]
 
-function AgentForm() {
+function ProjectFields() {
   const working = read(busy) !== null
   return (
     <>
-      <Text muted size="sm">
-        {t('Creates a workspace and sends the card text to the agent.')}
-      </Text>
       <Select
         label={t('Project')}
         value={read(projectKey)}
@@ -42,6 +39,11 @@ function AgentForm() {
           set(baseBranch, '')
         }}
       />
+      {read(moreProjects) ? (
+        <Text tone="warning" size="xs">
+          {t('Orca has more projects than are listed here.')}
+        </Text>
+      ) : null}
       <Input
         label={t('Start from branch')}
         placeholder={t('Project default')}
@@ -49,53 +51,93 @@ function AgentForm() {
         disabled={working}
         onChange={(value) => set(baseBranch, value)}
       />
+    </>
+  )
+}
+
+function AgentFields() {
+  const working = read(busy)
+  return (
+    <>
       <Select
         label={t('Agent')}
         value={read(agent)}
-        disabled={working}
+        disabled={working !== null}
         options={AGENTS}
         onChange={(value) => set(agent, value)}
       />
       <Collapsible title={t('What the agent gets')}>
-        <Box maxHeight={240} scroll="y">
-          <Code block>{read(card)?.prompt ?? ''}</Code>
-        </Box>
+        <CodeView label={t('What the agent gets')} code={read(card)?.prompt ?? ''} wrap maxHeight="sm" />
       </Collapsible>
-      <Button icon="play" disabled={working} onPress={startAgent}>
+      <Button icon="play" disabled={working !== null} onPress={startAgent}>
         {t('Start agent')}
       </Button>
+      {working ? (
+        <Text muted size="xs">
+          {working}…
+        </Text>
+      ) : null}
+    </>
+  )
+}
+
+function OpenWorkspace({ unlink }: { unlink: boolean }) {
+  const working = read(busy) !== null
+  return (
+    <>
+      <Button icon="branch" variant="outline" disabled={working} onPress={openWorkspace}>
+        {t('Open workspace')}
+      </Button>
+      {unlink ? (
+        <>
+          <Text muted size="xs">
+            {t('Unlink the workspace to start over in a new one. Unlinking deletes nothing.')}
+          </Text>
+          <Button variant="ghost" disabled={working} onPress={unlinkWorkspace}>
+            {t('Unlink workspace')}
+          </Button>
+        </>
+      ) : null}
     </>
   )
 }
 
 function StartAgent() {
-  const started = Boolean(read(card)?.workspaceId)
+  const { workspaceId, agentPending } = read(card)!
   return (
     <Box background="card" border radius="lg" padding="md" gap="sm">
       <Heading level={3}>{t('Start an agent')}</Heading>
-      {started ? (
+      {workspaceId && agentPending ? (
+        <>
+          <Text size="sm">
+            {t('The workspace is ready, but its agent has not started. Try again, or choose another agent.')}
+          </Text>
+          <AgentFields />
+          <OpenWorkspace unlink />
+        </>
+      ) : workspaceId ? (
         <>
           <Text muted size="sm">
             {t('This card has a workspace.')}
           </Text>
-          <Button icon="branch" disabled={read(busy) !== null} onPress={openWorkspace}>
-            {t('Open workspace')}
-          </Button>
-          {read(openFailed) ? (
-            <>
-              <Text muted size="xs">
-                {t('If the workspace is gone, unlink it to start again. Unlinking deletes nothing.')}
-              </Text>
-              <Button variant="ghost" disabled={read(busy) !== null} onPress={unlinkWorkspace}>
-                {t('Unlink workspace')}
-              </Button>
-            </>
-          ) : null}
+          <OpenWorkspace unlink={read(openFailed)} />
         </>
       ) : read(projects).length === 0 ? (
-        <Text muted>{t('Add a Git project to Orca to start an agent from this card.')}</Text>
+        <Text muted>
+          {t(
+            read(moreProjects)
+              ? 'Orca has more projects than are listed here.'
+              : 'Add a Git project to Orca to start an agent from this card, then refresh.'
+          )}
+        </Text>
       ) : (
-        <AgentForm />
+        <>
+          <Text muted size="sm">
+            {t('Creates a workspace and sends the card text to the agent.')}
+          </Text>
+          <ProjectFields />
+          <AgentFields />
+        </>
       )}
     </Box>
   )
@@ -172,7 +214,7 @@ function Attachments({ items }: { items: CardDetail['attachments'] }) {
             key={String(index)}
             icon={item.bytes ? 'file' : 'link'}
             title={item.name}
-            description={size(item.bytes) ?? new URL(item.url).hostname}
+            description={[new URL(item.url).hostname, size(item.bytes)].filter(Boolean).join(' · ')}
             onPress={() => shell.openExternal(item.url)}
           />
         ))}

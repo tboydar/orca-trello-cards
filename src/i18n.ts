@@ -7,8 +7,8 @@ const zh: Record<string, string> = {
   'Disconnect {name}': '中斷 {name} 的連線',
   'Try again': '再試一次',
   'No secure storage': '沒有安全的儲存空間',
-  "Orca cannot reach this computer's key store, so the panel will not save a Trello token.":
-    'Orca 無法使用這台電腦的金鑰儲存功能，因此不會儲存 Trello token。',
+  "Orca cannot reach this computer's key store, so the panel will not save a Trello token. On Linux, install or unlock GNOME Keyring or KWallet, then restart Orca.":
+    'Orca 無法使用這台電腦的金鑰儲存功能，因此不會儲存 Trello token。Linux 請先安裝或解鎖 GNOME Keyring 或 KWallet，再重新啟動 Orca。',
   'Connect your Trello account': '連接你的 Trello 帳號',
   '1. Allow access in your browser, then copy the token Trello shows.':
     '1. 在瀏覽器允許存取，再複製 Trello 顯示的 token。',
@@ -16,8 +16,8 @@ const zh: Record<string, string> = {
   '2. Paste the token here.': '2. 把 token 貼在這裡。',
   'Trello token': 'Trello token',
   Connect: '連接',
-  'The token can read and change your boards. It is stored encrypted on this computer and sent only to Trello. Unofficial plugin, not affiliated with Trello or Atlassian.':
-    '這個 token 可以讀取和修改你的看板。它會加密存在這台電腦，只傳給 Trello。本外掛為非官方作品，與 Trello、Atlassian 無關。',
+  'Trello calls this app “Card Panel for Orca”. The token can read and change your boards and does not expire; Disconnect revokes it. It is stored encrypted on this computer and sent only to Trello. Unofficial plugin, not affiliated with Trello or Atlassian.':
+    'Trello 會把這個應用程式顯示為「Card Panel for Orca」。token 可以讀取和修改你的看板，而且不會過期；按「中斷連線」就會撤銷。它會加密存在這台電腦，只傳給 Trello。本外掛為非官方作品，與 Trello、Atlassian 無關。',
   'No open boards': '沒有開啟中的看板',
   'Create a board in Trello, then refresh.': '請先在 Trello 建立看板，再重新整理。',
   Board: '看板',
@@ -42,8 +42,8 @@ const zh: Record<string, string> = {
   'What the agent gets': 'agent 會收到的內容',
   'Unlink workspace': '解除工作區對應',
   'Unlinking workspace': '正在解除對應',
-  'If the workspace is gone, unlink it to start again. Unlinking deletes nothing.':
-    '如果工作區已經不在了，解除對應後就能重新開始。這不會刪除任何東西。',
+  'Unlink the workspace to start over in a new one. Unlinking deletes nothing.':
+    '解除對應後，就能在新的工作區重新開始。這不會刪除任何東西。',
   'The panel closed, so no agent was started.': '面板已關閉，因此沒有啟動 agent。',
   'Card content': '卡片內容',
   Checklist: '待辦清單',
@@ -57,8 +57,8 @@ const zh: Record<string, string> = {
   'Start an agent': '交給 agent',
   'Creates a workspace and sends the card text to the agent.':
     '建立工作區，並把卡片內容交給 agent。',
-  'Add a Git project to Orca to start an agent from this card.':
-    '請先在 Orca 加入 Git 專案，才能從卡片啟動 agent。',
+  'Add a Git project to Orca to start an agent from this card, then refresh.':
+    '請先在 Orca 加入 Git 專案，才能從卡片啟動 agent，再重新整理。',
   Project: '專案',
   'Start from branch': '起始 branch',
   'Project default': '專案預設值',
@@ -86,8 +86,17 @@ const zh: Record<string, string> = {
   'This card changed after you opened it. Read it again, then start.':
     '你打開卡片後，內容有變動。請重新看過再開始。',
   'Trello was disconnected, so no agent was started.': 'Trello 已中斷連線，因此沒有啟動 agent。',
-  'The workspace is ready, but the agent did not start. Press Start agent to try again there.':
-    '工作區已建立，但 agent 沒有啟動。請再按一次「開始工作」，會沿用同一個工作區。',
+  'The workspace is ready, but the agent did not start.': '工作區已建立，但 agent 沒有啟動。',
+  'The workspace is ready, but its agent has not started. Try again, or choose another agent.':
+    '工作區已建立，但 agent 還沒啟動。請再試一次，或換一個 agent。',
+  "A workspace may have been created. Look in Orca's sidebar before you start again.":
+    '工作區可能已經建立。重新開始前，請先查看 Orca 側欄。',
+  'This is taking long, and the workspace may still be on its way. Refresh in a moment.':
+    '花的時間比較久，工作區可能還在建立。請稍後重新整理。',
+  'Orca has more projects than are listed here.': 'Orca 還有其他專案沒有列在這裡。',
+  'Trello answered with an error.': 'Trello 回傳錯誤。',
+  'Choose an agent.': '請選擇 agent。',
+  'Choose a project.': '請選擇專案。',
   'Some items are left out. See the whole card in Trello.':
     '內容太多，有些項目沒有顯示。完整內容請到 Trello 查看。',
   'Files open in your browser, where you may need to sign in to Trello.':

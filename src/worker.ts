@@ -104,8 +104,8 @@ export default function activate(orca: OrcaWorkerApi): void {
     return {
       ...card,
       prompt: cardPrompt(card),
-      // While its agent has not started, the card still offers Start agent.
-      workspaceId: pending ? null : linked
+      workspaceId: linked,
+      agentPending: linked !== null && pending === true
     }
   })
 
@@ -132,16 +132,19 @@ export default function activate(orca: OrcaWorkerApi): void {
   })
 
   orca.panels.handle('projects.list', async () => {
-    const { projects } = await orca.host.call('project.list')
-    return projects
-      .filter((project) => project.kind === 'git' && !project.hidden)
-      .map(({ id, hostId, name }) => ({ id, hostId, name }))
+    const { projects, truncated } = await orca.host.call('project.list')
+    return {
+      projects: projects
+        .filter((project) => project.kind === 'git' && !project.hidden)
+        .map(({ id, hostId, name }) => ({ id, hostId, name })),
+      truncated
+    }
   })
 
   orca.panels.handle('card.start', async (input, { signal }) => {
     const cardId = requireId(input?.cardId, 'card')
-    if (!input?.projectId || !input.agent) {
-      throw fail('invalid_params', 'Choose a project and an agent.')
+    if (!input.agent) {
+      throw fail('invalid_params', 'Choose an agent.')
     }
     if (starting.has(cardId)) {
       throw fail('conflict', 'A workspace for this card is already being created.')
@@ -175,7 +178,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         orca.log(`The agent did not start: ${(error as Error).message}`)
         return fail(
           'action_failed',
-          'The workspace is ready, but the agent did not start. Press Start agent to try again there.'
+          `The workspace is ready, but the agent did not start.\n${(error as Error).message.slice(0, 300)}`
         )
       }
 
@@ -189,6 +192,13 @@ export default function activate(orca: OrcaWorkerApi): void {
         return { workspaceId: linked, existing: false }
       }
 
+      if (!input.projectId) {
+        throw fail('invalid_params', 'Choose a project.')
+      }
+      const before = new Set(
+        (await orca.host.call('workspace.list')).workspaces.map((workspace) => workspace.id)
+      )
+      const name = workspaceName(card)
       // Written first, so storage that cannot save stops this before anything is created.
       await orca.storage.set(pendingKey(cardId), true)
       try {
@@ -196,7 +206,7 @@ export default function activate(orca: OrcaWorkerApi): void {
           projectId: input.projectId,
           ...(input.hostId ? { hostId: input.hostId } : {}),
           ...(input.baseBranch?.trim() ? { baseBranch: input.baseBranch.trim() } : {}),
-          name: workspaceName(card),
+          name,
           agent: input.agent,
           prompt
         })
@@ -204,11 +214,26 @@ export default function activate(orca: OrcaWorkerApi): void {
         await orca.storage.delete(pendingKey(cardId))
         return { workspaceId, existing: false }
       } catch (error) {
-        // When only the agent failed, Orca's error names the workspace it made.
-        const { workspaces } = await orca.host.call('workspace.list')
-        const made = workspaces.find(({ id }) => String((error as Error).message).includes(id))
+        // The workspace can exist even so: Orca's error then names it. Only new ones count, so
+        // another workspace is never taken for this card's.
+        const message = String((error as Error).message)
+        const now = await orca.host.call('workspace.list').catch(() => null)
+        const added = (now?.workspaces ?? []).filter((workspace) => !before.has(workspace.id))
+        const made =
+          added.find((workspace) => message.includes(workspace.id)) ??
+          added.find(
+            (workspace) =>
+              workspace.projectId === input.projectId &&
+              `${workspace.name} ${workspace.branch}`.includes(name)
+          )
         if (!made) {
           await orca.storage.delete(pendingKey(cardId))
+          if (!now || now.truncated) {
+            throw fail(
+              'action_failed',
+              `A workspace may have been created. Look in Orca's sidebar before you start again.\n${message.slice(0, 300)}`
+            )
+          }
           throw error
         }
         await save(made.id)

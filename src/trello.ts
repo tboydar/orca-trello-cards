@@ -11,6 +11,7 @@ export const MAX_CARDS = 1000
 /** Bytes for one part of an answer, so the parts together stay under 1 MiB. */
 const BOARD_BYTES = 800_000
 const CARD_PART_BYTES = 200_000
+const NAMES_BYTES = 50_000
 const MAX_ITEMS = 2000
 const MAX_COMMENTS = 30
 const MAX_COMMENT_TEXT = 4000
@@ -101,7 +102,7 @@ async function call<T>(token: string, method: string, path: string, body?: objec
   if (response.status === 429) {
     throw fail('rate_limited', 'Trello is limiting requests. Try again in a few seconds.', 10_000)
   }
-  throw fail('action_failed', `Trello answered with an error (${response.status}).`)
+  throw fail('action_failed', `Trello answered with an error.\nHTTP ${response.status}`)
 }
 
 type RawCard = {
@@ -143,7 +144,7 @@ function toCard(raw: RawCard, memberId: string): Card {
   }
 }
 
-export type CardText = Omit<CardDetail, 'workspaceId' | 'prompt'>
+export type CardText = Omit<CardDetail, 'workspaceId' | 'agentPending' | 'prompt'>
 
 export const trello = {
   me: (token: string) =>
@@ -170,15 +171,20 @@ export const trello = {
       ),
       call<RawCard[]>(token, 'GET', `/boards/${boardId}/cards?filter=visible&limit=${MAX_CARDS}&fields=${CARD_FIELDS}`)
     ])
+    const shownLists = fit(
+      lists.map(({ id, name }) => ({ id, name: cut(name, 300) })),
+      CARD_PART_BYTES
+    )
     const shown = fit(
       cards.slice(0, MAX_CARDS).map((card) => toCard(card, memberId)),
       BOARD_BYTES
     )
     return {
-      lists: lists.map(({ id, name }) => ({ id, name })),
+      lists: shownLists,
       cards: shown,
       // Trello sends at most one full page, so a full page may not be all of them.
-      truncated: cards.length >= MAX_CARDS || shown.length < cards.length
+      truncated: cards.length >= MAX_CARDS || shown.length < cards.length ||
+        shownLists.length < lists.length
     }
   },
   async card(
@@ -191,7 +197,15 @@ export const trello = {
       'GET',
       `/cards/${cardId}?fields=${CARD_FIELDS},desc,shortUrl&members=true&member_fields=fullName&checklists=all&attachments=true&attachment_fields=name,url,bytes&actions=commentCard&actions_limit=${MAX_COMMENTS + 1}`
     )
-    const comments = raw.actions ?? []
+    const allComments = raw.actions ?? []
+    const comments = fit(
+      allComments.slice(0, MAX_COMMENTS).map((action) => ({
+        author: action.memberCreator?.fullName ?? '',
+        at: Date.parse(action.date),
+        text: cut(action.data.text ?? '', MAX_COMMENT_TEXT)
+      })),
+      CARD_PART_BYTES
+    )
     const allItems = (raw.checklists ?? []).flatMap((list, at) =>
       (list.checkItems ?? []).map((item) => ({
         at,
@@ -208,21 +222,21 @@ export const trello = {
     )
     return {
       ...toCard(raw, memberId),
-      description: raw.desc ?? '',
+      description: cut(raw.desc ?? '', 20_000),
       url: raw.shortUrl,
-      members: (raw.members ?? []).map((member) => member.fullName),
+      members: fit(
+        (raw.members ?? []).map((member) => member.fullName),
+        NAMES_BYTES
+      ),
       attachments,
-      comments: comments.slice(0, MAX_COMMENTS).map((action) => ({
-        author: action.memberCreator?.fullName ?? '',
-        at: Date.parse(action.date),
-        text: cut(action.data.text ?? '', MAX_COMMENT_TEXT)
-      })),
-      moreComments: comments.length > MAX_COMMENTS,
+      comments,
+      moreComments: comments.length < allComments.length,
       checklists: (raw.checklists ?? []).slice(0, 200).map((list, at) => ({
-        name: cut(list.name, 300),
+        name: cut(list.name, 100),
         items: items.filter((item) => item.at === at).map(({ name, done }) => ({ name, done }))
       })),
-      truncated: items.length < allItems.length || attachments.length < links.length
+      truncated: items.length < allItems.length || attachments.length < links.length ||
+        (raw.checklists ?? []).length > 200
     }
   },
   create: (token: string, listId: string, name: string, desc: string) =>

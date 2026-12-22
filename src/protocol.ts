@@ -29,6 +29,8 @@ export type CardDetail = Card & {
   moreComments: boolean
   /** True when some checklist items or attachments were left out for size. */
   truncated: boolean
+  /** True when the workspace exists but its agent has not started. */
+  agentPending: boolean
   /** What an agent would get; `card.start` refuses if the card has changed since. */
   prompt: string
   /** The workspace started from this card, while it still exists. */
@@ -50,7 +52,8 @@ declare module 'orca' {
       input: { listId: string; name: string; description: string }
       output: { cardId: string }
     }
-    'projects.list': { output: Project[] }
+    /** `truncated` when Orca has more projects than it listed. */
+    'projects.list': { output: { projects: Project[]; truncated: boolean } }
     'card.start': {
       input: { cardId: string; projectId: string; hostId: string | null; agent: string; baseBranch?: string; prompt: string }
       /** `conflict` when the card changed after `prompt` was read. */

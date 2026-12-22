@@ -32,6 +32,7 @@ export const detail: CardDetail = {
   ],
   moreComments: false,
   truncated: false,
+  agentPending: false,
   prompt: 'Work on this Trello card',
   workspaceId: null
 }
@@ -83,6 +84,7 @@ export const showcaseCard: CardDetail = {
   ],
   moreComments: false,
   truncated: false,
+  agentPending: false,
   prompt: 'Work on this Trello card',
   workspaceId: null
 }

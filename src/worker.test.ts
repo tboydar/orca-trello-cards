@@ -123,8 +123,9 @@ test('reports rate limits and missing permission without signing out', async () 
 })
 
 /** A host that makes workspaces; while `agentFails()`, their agents do not start. */
-function startHost(agentFails = () => false) {
-  const workspaces: unknown[] = []
+function startHost(agentFails = () => false, truncated = false) {
+  // `w` is part of `w1`: an older workspace must not be taken for the new one.
+  const workspaces: unknown[] = [{ id: 'w', kind: 'worktree', name: 'old', path: '/o', branch: 'old', hostId: 'local' }]
   return mockHost({
     ...signedIn(),
     results: {
@@ -133,7 +134,7 @@ function startHost(agentFails = () => false) {
         if (agentFails()) throw hostError('action_failed', 'Workspace w1 was created, but its agent failed.')
         return { workspaceId: 'w1', terminalId: 't1' }
       },
-      'workspace.list': () => ({ workspaces, truncated: false }),
+      'workspace.list': () => ({ workspaces: truncated ? workspaces.slice(0, 1) : workspaces, truncated }),
       'agent.launch': () => {
         if (agentFails()) throw hostError('action_failed', 'no such agent')
         return { terminalId: 't1' }
@@ -167,8 +168,9 @@ test('an agent that fails to start is retried in the same workspace', async () =
   const worker = await mountWorker(main, { host })
   const { prompt } = await worker.request('card.get', { cardId: ids.card })
   await assert.rejects(worker.request('card.start', { ...startInput, prompt }), /did not start/)
-  assert.equal((await worker.request('card.get', { cardId: ids.card })).workspaceId, null)
-  await assert.rejects(worker.request('card.start', { ...startInput, prompt }), /did not start/)
+  const now = await worker.request('card.get', { cardId: ids.card })
+  assert.deepEqual([now.workspaceId, now.agentPending], ['w1', true])
+  await assert.rejects(worker.request('card.start', { ...startInput, prompt }), /did not start.*\n.*no such agent/)
   broken = false
   await worker.request('card.start', { ...startInput, prompt })
   assert.equal(host.callsOf('workspace.create').length, 1)
@@ -188,6 +190,15 @@ test('keeps the link while the host is offline, and drops it once the workspace 
   const worker = await mountWorker(main, { host })
   assert.equal((await worker.request('card.get', { cardId: ids.card })).workspaceId, 'w9')
   workspaces = [{ ...row, hostId: 'ssh:box' }]
+  assert.equal((await worker.request('card.get', { cardId: ids.card })).workspaceId, null)
+  await worker.deactivate()
+})
+
+test('says a workspace may exist when Orca cannot list them all', async () => {
+  fakeTrello({ [`GET /cards/${ids.card}`]: { body: rawCard } })
+  const worker = await mountWorker(main, { host: startHost(() => true, true) })
+  const { prompt } = await worker.request('card.get', { cardId: ids.card })
+  await assert.rejects(worker.request('card.start', { ...startInput, prompt }), /may have been created/)
   assert.equal((await worker.request('card.get', { cardId: ids.card })).workspaceId, null)
   await worker.deactivate()
 })
@@ -239,13 +250,14 @@ test('only reports a token as revoked when Trello says so', async () => {
 test('keeps large boards and cards under the answer limit, and says so', async () => {
   const long = '字'.repeat(16000)
   fakeTrello({
-    [`GET /boards/${ids.board}/lists`]: { body: [{ id: ids.todo, name: 'To do' }] },
+    [`GET /boards/${ids.board}/lists`]: { body: Array.from({ length: 900 }, () => ({ id: ids.todo, name: long })) },
     [`GET /boards/${ids.board}/cards`]: { body: Array.from({ length: 1000 }, () => ({ ...rawCard, name: long })) },
     [`GET /cards/${ids.card}`]: {
       body: {
         ...rawCard, desc: long,
-        checklists: Array.from({ length: 60 }, () => ({
-          name: long, checkItems: Array.from({ length: 200 }, () => ({ name: '字'.repeat(400), state: 'incomplete' }))
+        members: Array.from({ length: 900 }, () => ({ fullName: long.slice(0, 300) })),
+        checklists: Array.from({ length: 200 }, () => ({
+          name: long, checkItems: Array.from({ length: 60 }, () => ({ name: '字'.repeat(400), state: 'incomplete' }))
         })),
         attachments: Array.from({ length: 900 }, () => ({ name: long, url: 'https://example.com/a', bytes: 1 })),
         actions: Array.from({ length: 31 }, () => ({ date: '2026-12-20T03:00:00.000Z', data: { text: long } }))

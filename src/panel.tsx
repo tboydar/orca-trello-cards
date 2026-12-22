@@ -17,7 +17,7 @@ function ConnectScreen({ canStoreToken }: { canStoreToken: boolean }) {
   if (!canStoreToken) {
     return (
       <Callout tone="warning" title={t('No secure storage')}>
-        {t("Orca cannot reach this computer's key store, so the panel will not save a Trello token.")}
+        {t("Orca cannot reach this computer's key store, so the panel will not save a Trello token. On Linux, install or unlock GNOME Keyring or KWallet, then restart Orca.")}
       </Callout>
     )
   }
@@ -44,7 +44,7 @@ function ConnectScreen({ canStoreToken }: { canStoreToken: boolean }) {
       </Button>
       <Text muted size="xs">
         {t(
-          'The token can read and change your boards. It is stored encrypted on this computer and sent only to Trello. Unofficial plugin, not affiliated with Trello or Atlassian.'
+          'Trello calls this app “Card Panel for Orca”. The token can read and change your boards and does not expire; Disconnect revokes it. It is stored encrypted on this computer and sent only to Trello. Unofficial plugin, not affiliated with Trello or Atlassian.'
         )}
       </Text>
     </Box>
