@@ -151,11 +151,10 @@ const zh: Record<string, string> = {
     '這張卡片的工作區已經更換或解除連結。請重新整理後再看。',
   'Another Trello account is connected by now. Refresh to see it.':
     '現在連接的是另一個 Trello 帳號。請重新整理後再看。',
-  'This card has moved to another board. Refresh to see it.': '這張卡片已移到另一個看板。請重新整理後再看。',
+  'This card has moved to another board.': '這張卡片已移到另一個看板。',
   "An earlier start may have created a workspace. Look in Orca's sidebar before you start again.":
     '先前那次啟動可能已建立工作區。再次啟動前，請先查看 Orca 的側邊欄。',
   'I looked: no agent works on this card': '我看過了：沒有 agent 在處理這張卡片',
-  'Another Trello account was connected meanwhile.': '這段期間已連接另一個 Trello 帳號。',
   'This card is long, so the agent gets only its first part. See below where it is cut.':
     '這張卡片很長，agent 只會拿到前面的部分。截斷的位置請看下方內容。',
   "No answer from Trello. Refresh, then look at the card's comments before you try again.":

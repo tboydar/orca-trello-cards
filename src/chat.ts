@@ -326,7 +326,7 @@ export async function wakeChat(workspaceId: string, prompt: string): Promise<boo
       return false
     }
     // Tool calls have a kind but no role. A message without a role says nothing about who wrote it.
-    if (entries.some(({ kind, role }) => (role ? role !== 'user' : kind && kind !== 'message'))) {
+    if (entries.some(({ kind, role }) => (role ? role === 'assistant' : kind && kind !== 'message'))) {
       return true
     }
     // A chat that is starting has a state; one that was never started has none.

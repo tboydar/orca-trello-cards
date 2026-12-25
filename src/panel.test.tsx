@@ -69,8 +69,8 @@ test('moves a card and starts an agent', async () => {
   await shown.type({ label: 'Start from branch' }, 'dev')
   await shown.press({ type: 'Button', text: 'Start agent' })
   assert.deepEqual(sent, [
-    { cardId: ids.card, listId: ids.doing },
-    { surface: 'chat', prompt: 'Work on this Trello card', cardId: ids.card, boardId: ids.board, looked: false, workspaceId: null, projectId: 'p1', hostId: 'local', agent: 'claude', baseBranch: 'dev', comment: false }
+    { memberId: ids.me, cardId: ids.card, listId: ids.doing },
+    { surface: 'chat', prompt: 'Work on this Trello card', memberId: ids.me, cardId: ids.card, boardId: ids.board, looked: false, workspaceId: null, projectId: 'p1', hostId: 'local', agent: 'claude', baseBranch: 'dev', comment: false }
   ])
   assert.ok(shown.find({ type: 'Button', text: 'Open workspace' }))
   assert.deepEqual(shown.errors, [])
@@ -123,11 +123,11 @@ test('reports the work with the link Orca knows, moves the card, and can undo th
   await shown.select({ label: 'Then move the card to' }, ids.doing)
   assert.deepEqual(sent, [])
   await shown.press({ type: 'Button', text: 'Add comment' })
-  assert.deepEqual(sent, [{ cardId: ids.card, boardId: ids.board, workspaceId: 'w1', link: review, listId: ids.doing }])
+  assert.deepEqual(sent, [{ memberId: ids.me, cardId: ids.card, boardId: ids.board, workspaceId: 'w1', link: review, listId: ids.doing }])
   assert.ok(shown.find({ type: 'Callout', text: 'Comment added.' }))
   assert.equal(shown.find({ label: 'List' })?.props.value, ids.doing)
   await shown.press({ type: 'Button', text: 'Undo move' })
-  assert.deepEqual(sent.at(-1), moved)
+  assert.deepEqual(sent.at(-1), { memberId: ids.me, ...moved })
   assert.equal(shown.find({ label: 'List' })?.props.value, ids.todo)
   assert.deepEqual(shown.errors, [])
   await shown.unmount()
@@ -167,7 +167,7 @@ test('a move stays undoable until another one is made', async () => {
   fails = true
   await shown.select({ label: 'List' }, ids.doing)
   await shown.press({ type: 'Button', text: 'Undo move' })
-  assert.deepEqual(sent, [moved])
+  assert.deepEqual(sent, [{ memberId: ids.me, ...moved }])
   await shown.unmount()
 })
 
@@ -307,7 +307,7 @@ test('a move can be undone, also from the board, and only once', async () => {
   // The board shows it last in its new list, as Trello does.
   assert.deepEqual(shown.findAll({ type: 'ListItem' }).map((item) => item.label), ['更新首頁文案', 'Fix login redirect'])
   await shown.press({ type: 'Button', text: 'Undo move' })
-  assert.deepEqual(sent, [moved])
+  assert.deepEqual(sent, [{ memberId: ids.me, ...moved }])
   assert.deepEqual(shown.findAll({ type: 'ListItem' }).map((item) => item.label), ['Fix login redirect', '更新首頁文案'])
   assert.equal(shown.find({ type: 'Button', text: 'Undo move' }), null)
   assert.deepEqual(shown.errors, [])
@@ -411,7 +411,7 @@ test('adds a card to the chosen list', async () => {
   await shown.select({ label: 'Add to list' }, ids.doing)
   await shown.type({ label: 'Title' }, '更新 README')
   await shown.press({ type: 'Button', text: 'Add card' })
-  assert.deepEqual(sent, [{ listId: ids.doing, name: '更新 README', description: '' }])
+  assert.deepEqual(sent, [{ memberId: ids.me, listId: ids.doing, name: '更新 README', description: '' }])
   assert.ok(shown.find({ type: 'Callout', text: 'Card added.' }))
   assert.equal(shown.valueOf({ label: 'Title' }), '')
   assert.deepEqual(shown.errors, [])
@@ -644,12 +644,45 @@ test('shows who is connected after a refresh, and that account alone is disconne
   })
   const shown = await mount(panel, { host })
   await shown.press({ type: 'ListItem', label: 'Fix login redirect' })
+  // Asked about the first account, the question goes away with it.
+  await shown.press({ type: 'IconButton', label: 'Disconnect Sam Lee' })
+  assert.ok(shown.find({ type: 'Button', text: 'Disconnect' }))
   who = { memberId: ids.other, name: 'Kim Wu' }
   await shown.press({ type: 'IconButton', label: 'Refresh' })
   assert.equal(shown.find({ type: 'Button', text: 'Back to board' }), null)
+  assert.equal(shown.find({ type: 'Button', text: 'Disconnect' }), null)
   await shown.press({ type: 'IconButton', label: 'Disconnect Kim Wu' })
   await shown.press({ type: 'Button', text: 'Disconnect' })
   assert.deepEqual(asked, [{ memberId: ids.other }])
+  await shown.unmount()
+})
+
+test('closes a card that has moved to another board, where other people would read a report', async () => {
+  let at = ids.board
+  const host = mockHost({
+    requests: {
+      ...base,
+      'card.get': () => ({ ...detail, boardId: at, workspaceId: 'w1' }),
+      'card.report': () => {
+        at = ids.other
+        throw hostError('conflict', 'This card has moved to another board.')
+      }
+    }
+  })
+  const shown = await mount(panel, { host })
+  const open = () => shown.press({ type: 'ListItem', label: 'Fix login redirect' })
+  await open()
+  await shown.toggle({ type: 'Collapsible', label: 'Report the work to Trello' })
+  await shown.press({ type: 'Button', text: 'Add comment' })
+  assert.equal(shown.find({ type: 'Button', text: 'Add comment' }), null)
+  assert.ok(shown.find({ type: 'Callout', text: 'This card has moved to another board.' }))
+  await open()
+  assert.equal(shown.find({ type: 'Button', text: 'Back to board' }), null)
+  at = ids.board
+  await open()
+  at = ids.other
+  await shown.press({ type: 'IconButton', label: 'Refresh' })
+  assert.equal(shown.find({ type: 'Button', text: 'Back to board' }), null)
   await shown.unmount()
 })
 
@@ -670,7 +703,9 @@ test('a card that was in the list already shows where Trello has it', async () =
   await shown.select({ label: 'List' }, ids.doing)
   assert.equal(shown.find({ label: 'List' })?.props.value, ids.doing)
   await shown.press({ type: 'Button', text: 'Back to board' })
-  assert.ok(shown.find({ type: 'ListItem', label: 'Below it' }))
+  const order = shown.findAll({ type: 'ListItem' }).map((item) => item.props.title ?? item.label)
+  assert.ok(order.indexOf('Below it') > order.findIndex((title) => String(title).includes('Fix login redirect')), String(order))
+  assert.ok(order.some((title) => String(title).includes('Fix login redirect')))
   assert.equal(shown.find({ type: 'Button', text: 'Undo move' }), null)
   await shown.unmount()
 })

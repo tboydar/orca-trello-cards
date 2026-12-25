@@ -64,6 +64,9 @@ const tell = (
   values?: Record<string, string | number>
 ) => set(notice, { text: t(text, values), tone })
 
+/** Goes with every request that writes, so nothing is done as an account the panel does not show. */
+const shown = () => ({ memberId: read(session)?.memberId ?? null })
+
 export const keyOf = (project: Project) => `${project.hostId ?? ''}|${project.id}`
 const chosenProject = () => read(projects).find((item) => keyOf(item) === read(projectKey))
 
@@ -91,6 +94,8 @@ function forgetAccount(): void {
   set(card, null)
   set(notice, null)
   set(lastMove, null)
+  // An answer to "Disconnect?" was about that account.
+  set(leaving, false)
   set(search, '')
   set(newCard, { listId: '', name: '', description: '' })
 }
@@ -187,9 +192,7 @@ export const connect = () =>
 export const disconnect = () =>
   run('Disconnecting', async () => {
     set(leaving, false)
-    const { revoked, connectedAt } = await plugin.request('session.disconnect', {
-      memberId: read(session)?.memberId ?? null
-    })
+    const { revoked, connectedAt } = await plugin.request('session.disconnect', shown())
     forgetAccount()
     if (revoked) {
       tell('Disconnected from Trello.')
@@ -244,12 +247,22 @@ async function fetchChoices(): Promise<void> {
   }
 }
 
+/** The panel shows one board. A card that has moved to another is closed, as other people read it there. */
+function hasLeft(fresh: CardDetail): boolean {
+  if (fresh.boardId === read(boardId)) {
+    return false
+  }
+  set(card, null)
+  tell('This card has moved to another board.', 'warning')
+  return true
+}
+
 async function reloadCard(): Promise<void> {
   const id = read(card)?.id
   if (id) {
     const fresh = await plugin.request('card.get', { cardId: id })
     const now = read(card)
-    if (now?.id === id) {
+    if (now?.id === id && !hasLeft(fresh)) {
       set(card, fresh)
       if (now.workspaceId !== fresh.workspaceId) {
         newReport(fresh.review)
@@ -281,6 +294,9 @@ export const openCard = (id: string) =>
     }
     await together(
       plugin.request('card.get', { cardId: id }).then((detail) => {
+        if (hasLeft(detail)) {
+          return
+        }
         set(cardTab, 'description')
         set(comment, false)
         set(looked, false)
@@ -299,7 +315,7 @@ export const createCard = async () => {
     return
   }
   await run('Adding card', async () => {
-    await plugin.request('card.create', { ...draft, listId })
+    await plugin.request('card.create', { ...shown(), ...draft, listId })
     // Keeps what was typed while the card was being added.
     update(newCard, (now) => ({
       listId,
@@ -328,7 +344,7 @@ export const moveCard = (listId: string) =>
       return
     }
     // The move before stays undoable until this one is made.
-    const move = await plugin.request('card.move', { cardId: current.id, listId }, TRELLO_WRITE)
+    const move = await plugin.request('card.move', { ...shown(), cardId: current.id, listId }, TRELLO_WRITE)
     set(lastMove, move)
     if (move) {
       showIn(current.id, listId)
@@ -357,7 +373,7 @@ export const undoMove = () =>
       return
     }
     try {
-      await plugin.request('card.moveBack', move, TRELLO_WRITE)
+      await plugin.request('card.moveBack', { ...shown(), ...move }, TRELLO_WRITE)
     } catch (failure) {
       if ((failure as { code?: string }).code === 'conflict') {
         set(lastMove, null)
@@ -389,6 +405,7 @@ export const startAgent = () =>
     const { workspaceId, existing, surface: opened, promptSent, commented } = await plugin.request(
       'card.start',
       {
+        ...shown(),
         prompt: current.prompt,
         cardId: current.id,
         boardId: current.boardId,
@@ -437,7 +454,14 @@ export const report = () =>
     const listId = read(reportTo) === STAY ? null : read(reportTo)
     const { move, notMoved } = await plugin.request(
       'card.report',
-      { cardId: current.id, boardId: current.boardId, workspaceId: current.workspaceId, link: read(reportLink), listId },
+      {
+        ...shown(),
+        cardId: current.id,
+        boardId: current.boardId,
+        workspaceId: current.workspaceId,
+        link: read(reportLink),
+        listId
+      },
       TRELLO_WRITE
     ).catch(async (failure: { code?: string }) => {
       // The comment may be there although the answer was lost, so it shows before anyone tries again.

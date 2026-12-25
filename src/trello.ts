@@ -52,7 +52,9 @@ export function isWebLink(url: string): boolean {
 }
 
 /** What a value in a web address is called when it opens something by itself. */
-const KEY_NAME = /token|secret|passw|pwd|key$|auth(?!or)|sig$|signature|session|credential/i
+const KEY_NAME = /token|secret|passw|pwd|key$|auth(?!ors?$)|sig$|signature|session|credential/i
+/** What such a value looks like, whatever it is called. */
+const KEY_VALUE = /^[\w.+/=~-]{24,}$/
 
 /** A web address that can go on a card for all to see: none that holds a password or key. */
 export function shareable(url: string): string | null {
@@ -62,8 +64,8 @@ export function shareable(url: string): string | null {
   const { username, password, href, searchParams, hash } = new URL(url)
   let secret = username !== '' || password !== ''
   for (const part of [searchParams, new URLSearchParams(hash.slice(1))]) {
-    part.forEach((_value, name) => {
-      secret ||= KEY_NAME.test(name)
+    part.forEach((value, name) => {
+      secret ||= KEY_NAME.test(name) || KEY_VALUE.test(value)
     })
   }
   return secret ? null : href
@@ -189,7 +191,7 @@ const noAnswer = () => unsure(fail('action_failed', 'Trello answered with an err
 
 /** Whatever Trello makes has an id, so an answer without one does not show that it was made. */
 function toId(raw: { id?: unknown } | null): { id: string } {
-  if (typeof raw?.id !== 'string') {
+  if (typeof raw?.id !== 'string' || !raw.id) {
     throw noAnswer()
   }
   return { id: raw.id }
@@ -336,7 +338,13 @@ export const trello = {
     call<object>(token, 'GET', `/cards/${cardId}?fields=idList,pos`).then(toPlace),
   /** Answers where the card is now. */
   move: (token: string, cardId: string, listId: string, pos: number | 'bottom'): Promise<Place> =>
-    call<object>(token, 'PUT', `/cards/${cardId}`, { idList: listId, pos }).then(toPlace).catch(
+    call<object>(token, 'PUT', `/cards/${cardId}`, { idList: listId, pos }).then((raw) => {
+      const place = toPlace(raw)
+      if (place.listId !== listId) {
+        throw noAnswer()
+      }
+      return place
+    }).catch(
       lookFirst('No answer from Trello. Refresh to see if the card was moved before you try again.')
     )
 }
