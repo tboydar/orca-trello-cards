@@ -25,7 +25,10 @@
       {
         "id": "trello-cards",
         "title": "Trello Cards",
-        "icon": "layers",
+        "icon": {
+          "path": "M5 3H19A2 2 0 0 1 21 5V19A2 2 0 0 1 19 21H5A2 2 0 0 1 3 19V5A2 2 0 0 1 5 3ZM12 6.5V11.5M12 8.5H16M7 11.5H17M12 11.5V17.5M13.8 14L15.8 15.8",
+          "mode": "stroke"
+        },
         "entry": "src/panel.tsx",
         "ui": "components"
       }
