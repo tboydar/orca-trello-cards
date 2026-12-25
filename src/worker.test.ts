@@ -265,10 +265,12 @@ test('puts a moved card back in its place, unless it was moved again since', asy
     await assert.rejects(worker.request('card.moveBack', { ...me, ...move }), (e) => (e as { code: string }).code === 'conflict')
     assert.ok(seen.every(({ init }) => init.method === 'GET'))
   }
-  // Back already: an undo before this one worked, though its answer was lost.
-  seen = now(ids.todo, 16384.5)
-  assert.deepEqual(await worker.request('card.moveBack', { ...me, ...move }), { ok: true })
-  assert.ok(seen.every(({ init }) => init.method === 'GET'))
+  // Back already: an undo before this one worked, though its answer was lost. Trello may adjust the place.
+  for (const pos of [16384.5, 16400]) {
+    seen = now(ids.todo, pos)
+    assert.deepEqual(await worker.request('card.moveBack', { ...me, ...move }), { ok: true })
+    assert.ok(seen.every(({ init }) => init.method === 'GET'))
+  }
   await assert.rejects(
     worker.request('card.moveBack', { ...me, ...move, from: { listId: ids.todo, pos: 'top' as never } }),
     /position is not valid/
@@ -286,7 +288,8 @@ test('looks where the card is when the answer to a move or an undo is lost', asy
     deps.fetch = async (_url, init) => {
       if (init.method === 'PUT') {
         puts += 1
-        at = arrives ? to : at
+        // Trello may adjust the place within the list.
+        at = arrives ? { ...to, pos: to.pos + 1 } : at
         throw new Error('connection lost')
       }
       return new Response(JSON.stringify({ idList: at.listId, pos: at.pos }))
@@ -295,12 +298,116 @@ test('looks where the card is when the answer to a move or an undo is lost', asy
       ? worker.request('card.move', { ...me, cardId: ids.card, listId: ids.doing })
       : worker.request('card.moveBack', { ...me, cardId: ids.card, from: todo, to: doing })
     if (arrives) {
-      assert.deepEqual(await asked, to === doing ? { cardId: ids.card, from: todo, to: doing } : { ok: true })
+      assert.deepEqual(await asked, to === doing ? { cardId: ids.card, from: todo, to: { ...doing, pos: 65537 } } : { ok: true })
     } else {
       await assert.rejects(asked, /Refresh to see if the card was moved/)
     }
     assert.equal(puts, 1)
   }
+  await worker.deactivate()
+})
+
+test('moves of one card from two panels run one after the other, so an undo skips neither', async () => {
+  let at = { idList: ids.todo, pos: 5 }
+  const done: string[] = []
+  deps.fetch = async (url, init) => {
+    const card = new URL(url).pathname.split('/').at(-1)!
+    const now = card === ids.card ? at : { idList: ids.todo, pos: 1 }
+    await new Promise((resolve) => setTimeout(resolve, card === ids.card ? 5 : 0))
+    if (init.method !== 'PUT') return new Response(JSON.stringify(now))
+    const { idList } = JSON.parse(String(init.body)) as { idList: string }
+    done.push(card)
+    const next = { idList, pos: 65536 + done.length }
+    if (card === ids.card) at = next
+    return new Response(JSON.stringify(next))
+  }
+  const worker = await mountWorker(main, { host: mockHost(signedIn()) })
+  const third = ids.board
+  const [first, second] = await Promise.all([
+    worker.request('card.move', { ...me, cardId: ids.card, listId: ids.doing }),
+    worker.request('card.move', { ...me, cardId: ids.card, listId: third }),
+    // Another card need not wait.
+    worker.request('card.move', { ...me, cardId: ids.other, listId: ids.doing })
+  ])
+  assert.deepEqual([first!.from.listId, second!.from.listId], [ids.todo, ids.doing])
+  assert.equal(done[0], ids.other)
+  // An undo that comes with another move takes its turn too, and leaves the newer choice alone.
+  const [moved, undone] = await Promise.allSettled([
+    worker.request('card.move', { ...me, cardId: ids.card, listId: ids.todo }),
+    worker.request('card.moveBack', { ...me, ...second! })
+  ])
+  assert.deepEqual([moved.status, undone.status], ['fulfilled', 'rejected'])
+  assert.equal(at.idList, ids.todo)
+  // One that fails holds up nothing after it.
+  await assert.rejects(worker.request('card.moveBack', { ...me, ...second! }), /moved again since/)
+  assert.ok(await worker.request('card.move', { ...me, cardId: ids.card, listId: ids.doing }))
+  await worker.deactivate()
+})
+
+test('the move of a report takes its turn with a move from another panel', async () => {
+  let at = { idList: ids.todo, pos: 5 }
+  let other: Promise<unknown> = Promise.resolve()
+  const worker = await mountWorker(main, {
+    host: mockHost({ ...signedIn(), results: { 'workspace.list': { workspaces: [], truncated: false } } })
+  })
+  deps.fetch = async (_url, init) => {
+    const now = { ...at, idBoard: ids.board }
+    if (init.method === 'POST') {
+      other = worker.request('card.move', { ...me, cardId: ids.card, listId: ids.other })
+      return new Response(JSON.stringify({ id: ids.other }))
+    }
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    if (init.method !== 'PUT') return new Response(JSON.stringify(now))
+    at = { idList: (JSON.parse(String(init.body)) as { idList: string }).idList, pos: at.pos + 1 }
+    return new Response(JSON.stringify(at))
+  }
+  const report = { ...me, cardId: ids.card, boardId: ids.board, workspaceId: null, link: '', listId: ids.doing }
+  const { move } = await worker.request('card.report', report)
+  const moves = [move, await other] as { from: { listId: string }; to: { listId: string } }[]
+  // Whichever was first, the other one starts from where it put the card.
+  const [last, first] = moves[0]!.from.listId === ids.todo ? [moves[1]!, moves[0]!] : [moves[0]!, moves[1]!]
+  assert.deepEqual([first.from.listId, last.from.listId], [ids.todo, first.to.listId])
+  await worker.deactivate()
+})
+
+test('two panels cannot report the same work twice at once', async () => {
+  const seen = fakeTrello({
+    [`GET /cards/${ids.card}`]: { body: { ...rawCard, pos: 5 } },
+    [`POST /cards/${ids.card}/actions/comments`]: { body: { id: ids.other } }
+  })
+  const host = mockHost({ ...signedIn(), results: { 'workspace.list': { workspaces: [], truncated: false } } })
+  const worker = await mountWorker(main, { host })
+  const report = { ...me, cardId: ids.card, boardId: ids.board, workspaceId: null, link: '', listId: null }
+  const comments = () => seen.filter(({ init }) => init.method === 'POST').length
+  const [first, second] = await Promise.allSettled([worker.request('card.report', report), worker.request('card.report', report)])
+  assert.deepEqual([first.status, second.status, comments()], ['fulfilled', 'rejected', 1])
+  assert.match((second as PromiseRejectedResult).reason.message, /already being sent/)
+  // Later, also after one that failed, the work can be reported again.
+  await assert.rejects(worker.request('card.report', { ...report, boardId: ids.other }), /another board/)
+  await worker.request('card.report', report)
+  assert.equal(comments(), 2)
+  await worker.deactivate()
+})
+
+test('reports the work without its branch when Orca cannot name it', async () => {
+  const seen = fakeTrello({
+    [`GET /cards/${ids.card}`]: { body: rawCard },
+    [`POST /cards/${ids.card}/actions/comments`]: { body: { id: ids.other } }
+  })
+  const host = mockHost({
+    ...signedIn(),
+    storage: { [`workspace.${ids.card}`]: { id: 'w1', hostId: 'local' } },
+    results: {
+      'workspace.list': () => {
+        throw hostError('unavailable', 'Not now.')
+      }
+    }
+  })
+  const worker = await mountWorker(main, { host })
+  await worker.request('card.report', { ...me, cardId: ids.card, boardId: ids.board, workspaceId: 'w1', link: 'https://example.com/7', listId: null })
+  const sent = new URL(seen.find(({ init }) => init.method === 'POST')!.url).searchParams.get('text')!
+  assert.match(sent, /ready for review/)
+  assert.ok(sent.includes('https://example.com/7') && !sent.includes('Branch'))
   await worker.deactivate()
 })
 
@@ -768,9 +875,13 @@ test('keeps the link while the host is offline, and drops it once the workspace 
     results: { 'workspace.list': () => ({ workspaces, truncated: false }) }
   })
   const worker = await mountWorker(main, { host })
-  assert.equal((await worker.request('card.get', { ...me, cardId: ids.card })).workspaceId, 'w9')
+  const link = async () => {
+    const { workspaceId, workspaceHostId } = await worker.request('card.get', { ...me, cardId: ids.card })
+    return [workspaceId, workspaceHostId]
+  }
+  assert.deepEqual(await link(), ['w9', 'ssh:box'])
   workspaces = [{ ...row, hostId: 'ssh:box' }]
-  assert.equal((await worker.request('card.get', { ...me, cardId: ids.card })).workspaceId, null)
+  assert.deepEqual(await link(), [null, null])
   await worker.deactivate()
 })
 

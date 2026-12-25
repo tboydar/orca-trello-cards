@@ -146,7 +146,9 @@ function Report() {
     <Collapsible title={t('Report the work to Trello')}>
       <Stack gap="sm">
         <Text muted size="xs">
-          {t('Adds a comment that everyone on the board sees: the branch, and this link if you give one.')}
+          {t(
+            'Adds a comment that everyone on the board sees: the branch, and this link if you give one. Leave out any password in it, and what follows “?” or “#”.'
+          )}
         </Text>
         <Input
           label={t('Pull request link')}

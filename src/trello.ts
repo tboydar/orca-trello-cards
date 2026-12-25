@@ -180,7 +180,7 @@ function toCard(raw: RawCard, memberId: string): Card {
 
 export type CardText = Omit<
   CardDetail,
-  'workspaceId' | 'agentPending' | 'startUnsure' | 'prompt' | 'promptCut' | 'review'
+  'workspaceId' | 'workspaceHostId' | 'agentPending' | 'startUnsure' | 'prompt' | 'promptCut' | 'review'
 >
 
 const noAnswer = () => unsure(fail('action_failed', 'Trello answered with an error.'))

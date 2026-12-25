@@ -73,8 +73,9 @@ export const keyOf = (project: Project) => `${project.hostId ?? ''}|${project.id
 const chosenProject = () => read(projects).find((item) => keyOf(item) === read(projectKey))
 
 export const agents = derived(() => {
-  // The panel does not know which host a workspace that is already there is on.
-  const here = !read(card)?.agentPending && (chosenProject()?.hostId ?? 'local') === 'local'
+  const now = read(card)
+  const hostId = now?.agentPending ? now.workspaceHostId : chosenProject()?.hostId
+  const here = (hostId ?? 'local') === 'local'
   return agentChoices(read(installed), here)
 })
 export const startWith = derived(() => chosenAgent(read(agents), read(agent)))
@@ -88,13 +89,12 @@ export const visibleCards = derived(() => {
   )
 })
 
-/** Nothing of one account may still show when another connects. */
+/** Nothing of one account may still show when another connects. What was said about the last action stays. */
 function forgetAccount(): void {
   update(session, (now) => (now ? { ...now, connected: false, memberId: null, name: null, endsAt: null } : now))
   set(boards, [])
   set(board, null)
   set(card, null)
-  set(notice, null)
   set(lastMove, null)
   // An answer to "Disconnect?" was about that account.
   set(leaving, false)
@@ -102,13 +102,22 @@ function forgetAccount(): void {
   set(newCard, { listId: '', name: '', description: '' })
 }
 
-/** Signs out when the connection is really gone. What was said about the last action stays. */
-async function checkConnection(): Promise<void> {
-  const now = await plugin.request('session.get').catch(() => null)
-  if (now && !now.connected) {
-    const said = read(notice)
+/** Shows who is connected now, as another panel can have changed that. Answers whether anyone is. */
+async function readAccount(): Promise<boolean> {
+  const now = await plugin.request('session.get')
+  if (!now.connected || now.memberId !== read(session)?.memberId) {
     forgetAccount()
-    set(notice, said)
+  }
+  set(session, now)
+  return now.connected
+}
+
+/** Leaves the open card when its account is no longer the connected one. */
+async function checkConnection(): Promise<void> {
+  const before = read(session)?.memberId
+  const connected = await readAccount().catch(() => false)
+  if (connected && read(session)?.memberId !== before) {
+    await fetchBoards()
   }
 }
 
@@ -130,7 +139,7 @@ async function run(label: string, action: () => Promise<void>): Promise<boolean>
     set(error, [t(first!), ...rest].join('\n'))
     if (failure.code === 'consent_required' || failure.code === 'cancelled') {
       // Orca uses these codes too.
-      await checkConnection()
+      await checkConnection().catch(() => undefined)
     }
     return false
   } finally {
@@ -224,13 +233,7 @@ export const disconnect = () =>
 
 export const refresh = () =>
   run('Refreshing', async () => {
-    // Another panel can have connected another account, whose name then has to show.
-    const now = await plugin.request('session.get')
-    if (!now.connected || now.memberId !== read(session)?.memberId) {
-      forgetAccount()
-    }
-    set(session, now)
-    if (!now.connected) {
+    if (!(await readAccount())) {
       return
     }
     await fetchBoards()
@@ -276,10 +279,11 @@ function hasLeft(fresh: CardDetail): boolean {
   return true
 }
 
-async function reloadCard(): Promise<void> {
+/** Reads the open card again. `known` is what the panel knows better than the answer. */
+async function reloadCard(known: Partial<CardDetail> = {}): Promise<void> {
   const id = read(card)?.id
   if (id) {
-    const fresh = await plugin.request('card.get', { ...shown(), cardId: id })
+    const fresh = { ...(await plugin.request('card.get', { ...shown(), cardId: id })), ...known }
     const now = read(card)
     if (now?.id === id && !hasLeft(fresh)) {
       set(card, fresh)
@@ -342,6 +346,13 @@ export const createCard = async () => {
         set(search, '')
         set(onlyMine, false)
         await fetchBoard().catch(() => undefined)
+        if (read(board)?.truncated) {
+          // Then it can be missing here although it was added, and refreshing would not tell.
+          throw Object.assign(
+            new Error('The card may have been added, but this board is too large to show every card. Look in Trello before you try again.'),
+            { code: failure.code }
+          )
+        }
       }
       throw failure
     })
@@ -457,7 +468,8 @@ export const startAgent = () =>
         ? new Error('This is taking long, and the workspace may still be on its way. Refresh in a moment.')
         : failure
     })
-    changeCard(current.id, (now) => ({ ...now, workspaceId, agentPending: false, startUnsure: null }))
+    const started = { workspaceId, agentPending: false, startUnsure: null }
+    changeCard(current.id, (now) => ({ ...now, ...started }))
     const wanted = read(surface)
     if (existing) {
       tell('This card already has a workspace.')
@@ -475,7 +487,8 @@ export const startAgent = () =>
       set(notice, { text: `${read(notice)?.text ?? ''}\n${missing}`.trim(), tone: 'warning' })
       await checkConnection()
     } else if (commented) {
-      await reloadCard().catch(checkConnection)
+      // Orca may not list the workspace yet, which must not read as a start that is unsure.
+      await reloadCard(started).catch(checkConnection)
     }
   })
 

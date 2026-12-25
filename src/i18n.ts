@@ -92,6 +92,8 @@ const zh: Record<string, string> = {
   'This card already has a workspace.': '這張卡片已經有工作區了。',
   'No answer from Trello. Refresh to see if the card was added before you try again.':
     'Trello 沒有回應。請先重新整理，確認卡片有沒有新增，再決定是否重試。',
+  'The card may have been added, but this board is too large to show every card. Look in Trello before you try again.':
+    '卡片可能已經新增，但這個看板太大，這裡無法顯示所有卡片。請先到 Trello 查看，再決定是否重試。',
   'This card changed after you opened it. Read it again, then start.':
     '你打開卡片後，內容有變動。請重新看過再開始。',
   'Trello was disconnected, so no agent was started.': 'Trello 已中斷連線，因此沒有啟動 agent。',
@@ -134,8 +136,10 @@ const zh: Record<string, string> = {
     '看板上所有人都會看到 agent 名稱、branch 和時間。',
   'The comment may be missing. Look at the card in Trello.': '留言可能沒有加上，請到 Trello 查看卡片。',
   'Report the work to Trello': '把結果回報到 Trello',
-  'Adds a comment that everyone on the board sees: the branch, and this link if you give one.':
-    '新增一則看板上所有人都看得到的留言，內容是 branch，以及你填的連結。',
+  'Adds a comment that everyone on the board sees: the branch, and this link if you give one. Leave out any password in it, and what follows “?” or “#”.':
+    '新增一則看板上所有人都看得到的留言，內容是 branch，以及你填的連結。連結請刪掉密碼，以及「?」或「#」後面的部分。',
+  'A report on this card is already being sent. Refresh in a moment to see it.':
+    '這張卡片正在送出另一份回報，請稍後重新整理查看。',
   'Pull request link': 'Pull request 連結',
   Optional: '選填',
   'Then move the card to': '接著把卡片移到',

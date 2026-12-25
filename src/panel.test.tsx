@@ -108,10 +108,12 @@ test('notes a start on the card only when asked, for that card alone', async () 
 
 test('shows the comment about a start right away', async () => {
   let started = false
+  const noted = { author: 'Sam Lee', at: Date.now(), text: 'An agent started on this card.' }
   const host = mockHost({
     requests: {
       ...base,
-      'card.get': () => (started ? { ...detail, workspaceId: 'w1', description: 'Read again' } : detail),
+      // Orca does not list the workspace yet, so the card alone would read as an unsure start.
+      'card.get': () => (started ? { ...detail, startUnsure: 1, comments: [noted, ...detail.comments] } : detail),
       'card.start': () => {
         started = true
         return { workspaceId: 'w1', existing: false, surface: 'chat', promptSent: true, commented: true }
@@ -122,8 +124,12 @@ test('shows the comment about a start right away', async () => {
   await shown.press({ type: 'ListItem', label: 'Fix login redirect' })
   await shown.toggle({ label: 'Comment on the card when the agent starts' })
   await shown.press({ type: 'Button', text: 'Start agent' })
-  assert.ok(shown.find({ text: /Read again/ }))
   assert.ok(shown.find({ type: 'Callout', text: 'Agent started in a chat.' }))
+  assert.ok(shown.find({ type: 'Button', text: 'Open workspace' }))
+  assert.equal(shown.find({ type: 'Button', text: 'Start agent' }), null)
+  assert.equal(shown.find({ text: /An earlier start/ }), null)
+  await shown.select({ type: 'Tabs' }, 'comments')
+  assert.ok(shown.find({ text: /An agent started on this card/ }))
   await shown.unmount()
 })
 
@@ -403,6 +409,25 @@ test('offers the agents Orca has, and the usual ones when it cannot tell or the 
     assert.equal(value, picked)
     await shown.press({ type: 'Button', text: 'Start agent' })
     assert.equal(sent[0]!.agent, picked)
+    await shown.unmount()
+  }
+})
+
+test('offers the agents of the host a workspace is on when its agent has to be started again', async () => {
+  const grok = { id: 'grok', name: 'Grok', preferred: true }
+  for (const [workspaceHostId, offered] of [['local', 1], ['ssh:box', 7]] as const) {
+    const host = mockHost({
+      requests: {
+        ...base,
+        'agents.installed': { agents: [grok], untried: null },
+        // The project that shows is on this computer in both.
+        'card.get': { ...detail, workspaceId: 'w1', workspaceHostId, agentPending: true }
+      }
+    })
+    const shown = await mount(panel, { host })
+    await shown.press({ type: 'ListItem', label: 'Fix login redirect' })
+    const { options } = shown.find({ type: 'Select', label: 'Agent' })!.props as { options: unknown[] }
+    assert.equal(options.length, offered)
     await shown.unmount()
   }
 })
@@ -888,6 +913,67 @@ test('shows the board again when it is unsure whether a card was added', async (
   await shown.press({ type: 'Button', text: 'Add card' })
   assert.ok(shown.find({ type: 'Callout', text: /No answer from Trello/ }))
   assert.ok(shown.find({ type: 'ListItem', label: 'Added after all' }))
+  await shown.unmount()
+})
+
+test('sends the person to Trello when a card may be added to a board that is not shown whole', async () => {
+  const host = mockHost({
+    requests: {
+      ...base,
+      'board.get': { ...view, truncated: true },
+      'card.create': () => {
+        throw hostError('unavailable', 'No answer from Trello. Refresh to see if the card was added before you try again.')
+      }
+    }
+  })
+  const shown = await mount(panel, { host })
+  await shown.toggle({ type: 'Collapsible', label: 'New card' })
+  await shown.type({ label: 'Title' }, 'Added after all')
+  await shown.press({ type: 'Button', text: 'Add card' })
+  assert.ok(shown.find({ type: 'Callout', text: /Look in Trello before you try again/ }))
+  assert.equal(shown.find({ text: /Refresh to see/ }), null)
+  await shown.unmount()
+})
+
+test('leaves a card once a start shows that another account is connected', async () => {
+  for (const reached of [true, false]) {
+    let who = { memberId: ids.me, name: 'Sam Lee' }
+    const asked: unknown[] = []
+    const host = mockHost({
+      requests: {
+        ...base,
+        'session.get': () => ({ connected: true, canStoreToken: true, endsAt: null, ...who }),
+        'boards.list': ({ memberId }) => {
+          asked.push(memberId)
+          if (memberId === ids.other && !reached) throw hostError('unavailable', 'Could not reach Trello.')
+          return memberId === ids.me ? boards : [{ id: ids.other, name: 'Of Kim Wu' }]
+        },
+        'card.start': () => {
+          who = { memberId: ids.other, name: 'Kim Wu' }
+          return { workspaceId: 'w1', existing: false, surface: 'chat', promptSent: true, commented: false }
+        }
+      }
+    })
+    const shown = await mount(panel, { host })
+    await shown.press({ type: 'ListItem', label: 'Fix login redirect' })
+    await shown.toggle({ label: 'Comment on the card when the agent starts' })
+    await shown.press({ type: 'Button', text: 'Start agent' })
+    assert.equal(shown.find({ type: 'Button', text: 'Back to board' }), null)
+    assert.ok(shown.find({ type: 'IconButton', label: 'Disconnect Kim Wu' }))
+    assert.deepEqual(asked, [ids.me, ids.other])
+    // What was done is still said, and no board is claimed to be missing.
+    assert.ok(shown.find({ type: 'Callout', text: /Agent started in a chat/ }))
+    assert.equal(shown.find({ type: 'EmptyState' }), null)
+    await shown.unmount()
+  }
+})
+
+test('says which links a report takes before one is sent', async () => {
+  const host = mockHost({ requests: { ...base, 'card.get': { ...detail, workspaceId: 'w1' } } })
+  const shown = await mount(panel, { host })
+  await shown.press({ type: 'ListItem', label: 'Fix login redirect' })
+  await shown.toggle({ type: 'Collapsible', label: 'Report the work to Trello' })
+  assert.ok(shown.find({ text: /Leave out any password in it, and what follows “\?” or “#”/ }))
   await shown.unmount()
 })
 

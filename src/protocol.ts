@@ -40,6 +40,8 @@ export type CardDetail = Card & {
   promptCut: boolean
   /** The workspace started from this card, while it still exists. */
   workspaceId: string | null
+  /** The host that workspace is on. */
+  workspaceHostId: string | null
   /** The pull or merge request Orca has linked to that workspace. */
   review: string | null
 }
@@ -74,7 +76,7 @@ declare module 'orca' {
     'card.get': { input: Shown & { cardId: string }; output: CardDetail }
     /** To the bottom of the list. Null when the card was in that list already; it then stays put. */
     'card.move': { input: Shown & { cardId: string; listId: string }; output: Move | null }
-    /** Puts the card back; `conflict` when it is no longer where the move put it. */
+    /** Puts the card back; `conflict` when it is neither back already nor where the move put it. */
     'card.moveBack': { input: Shown & Move; output: { ok: true } }
     'card.create': {
       input: Shown & { listId: string; name: string; description: string }
@@ -104,7 +106,8 @@ declare module 'orca' {
       }
     }
     /** Comments that the work is ready, with the branch and `link`, then moves the card to `listId`.
-     *  `conflict` when the card is no longer on `boardId`, where other people would read it. */
+     *  `conflict` when the card is no longer on `boardId`, where other people would read it, or while
+     *  another report on it is being sent. */
     'card.report': {
       input: Shown & { cardId: string; boardId: string; workspaceId: string | null; link: string; listId: string | null }
       /** `notMoved` says why the card may not have moved. The comment is on it all the same. */

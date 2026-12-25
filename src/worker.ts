@@ -42,12 +42,20 @@ export default function activate(orca: OrcaWorkerApi): void {
   /** Cards being started, and the names of the workspaces being made for them. */
   const starting = new Set<string>()
   const making = new Set<string>()
+  /** Cards being reported on. */
+  const reporting = new Set<string>()
 
-  /** Whatever changes the saved session runs one after the other, whichever panels ask. */
-  let turn: Promise<unknown> = Promise.resolve()
-  function inTurn<T>(work: () => Promise<T>): Promise<T> {
-    const result = turn.then(work)
-    turn = result.catch(() => undefined)
+  /** Whatever changes the saved session, or the place of one card, runs one after the other, whichever
+   *  panels ask. */
+  const turns = new Map<string, Promise<void>>()
+  function inTurn<T>(what: string, work: () => Promise<T>): Promise<T> {
+    const result = (turns.get(what) ?? Promise.resolve()).then(work)
+    const over: Promise<void> = result.then(() => undefined, () => undefined).then(() => {
+      if (turns.get(what) === over) {
+        turns.delete(what)
+      }
+    })
+    turns.set(what, over)
     return result
   }
 
@@ -85,7 +93,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       // A damaged record must not wedge the panel: forget it and let the person connect again.
       // In turn, so a session that another panel saves meanwhile stays. Not awaited: this can run
       // inside a turn itself.
-      void inTurn(async () => {
+      void inTurn(SESSION, async () => {
         if ((await orca.secrets.get(SESSION)) === saved) {
           await orca.secrets.delete(SESSION)
           // Nobody can disconnect it any more, so what is left of it is revoked here.
@@ -112,7 +120,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   /** Forgets a token Trello no longer accepts. */
   async function dropIfGone(error: unknown, token: string): Promise<void> {
     if (error instanceof Error && 'tokenGone' in error && error.tokenGone) {
-      await inTurn(async () => {
+      await inTurn(SESSION, async () => {
         // Someone may have connected again meanwhile.
         if ((await readSession())?.token === token) {
           await orca.secrets.delete(SESSION)
@@ -136,19 +144,19 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
   }
 
-  async function linkedWorkspace(cardId: string): Promise<string | null> {
+  async function linkedWorkspace(cardId: string): Promise<Link | null> {
     const link = (await orca.storage.get(linkKey(cardId))) as Link | undefined
     if (!link) {
       return null
     }
     const { workspaces, truncated } = await orca.host.call('workspace.list')
     if (workspaces.some((workspace) => workspace.id === link.id)) {
-      return link.id
+      return link
     }
     // A cut-short list, or a host Orca cannot reach now, does not prove the workspace is gone.
     const reached =
       link.hostId === 'local' || workspaces.some((workspace) => workspace.hostId === link.hostId)
-    return truncated || !reached ? link.id : null
+    return truncated || !reached ? link : null
   }
 
   orca.panels.handle('session.get', async () => {
@@ -166,7 +174,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   })
 
   orca.panels.handle('session.connect', (input) =>
-    inTurn(async () => {
+    inTurn(SESSION, async () => {
       const token = requireToken(input?.token)
       const member = await trello.me(token)
       const connectedAt = Date.now()
@@ -179,7 +187,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   )
 
   orca.panels.handle('session.disconnect', (input) =>
-    inTurn(async () => {
+    inTurn(SESSION, async () => {
       const saved = await orca.secrets.get(SESSION)
       const now = await readSession()
       if (now && now.member.id !== input?.memberId) {
@@ -205,18 +213,20 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   orca.panels.handle('card.get', async (input) => {
     const cardId = requireId(input?.cardId, 'card')
-    const [card, linked, pending, tried] = await Promise.all([
+    const [card, link, pending, tried] = await Promise.all([
       asMember(({ token, member }) => trello.card(token, member.id, cardId), input),
       linkedWorkspace(cardId),
       orca.storage.get(pendingKey(cardId)),
       orca.storage.get(triedKey(cardId))
     ])
+    const linked = link?.id ?? null
     const agentPending = linked !== null && pending === true
     return {
       ...card,
       prompt: cardPrompt(card),
       promptCut: promptIsCut(card),
       workspaceId: linked,
+      workspaceHostId: link?.hostId ?? null,
       agentPending,
       startUnsure: linked === null && typeof tried === 'number' && !starting.has(cardId) ? tried : null,
       review: linked && !agentPending ? await linkedReview(linked) : null
@@ -248,7 +258,8 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('card.move', async (input) => {
     const cardId = requireId(input?.cardId, 'card')
     const listId = requireId(input?.listId, 'list')
-    return asMember(({ token }) => move(token, cardId, listId), input)
+    // Where it comes from is read in turn too, or an undo would skip the move of another panel.
+    return inTurn(cardId, () => asMember(({ token }) => move(token, cardId, listId), input))
   })
 
   orca.panels.handle('card.moveBack', async (input) => {
@@ -258,8 +269,9 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (!Number.isFinite(pos)) {
       throw fail('invalid_params', 'That position is not valid.')
     }
-    const back = (now: Place) => now.listId === listId && now.pos === pos
-    await asMember(async ({ token }) => {
+    // The list alone tells, as Trello may adjust the place within it.
+    const back = (now: Place) => now.listId === listId
+    await inTurn(cardId, () => asMember(async ({ token }) => {
       const now = await trello.place(token, cardId)
       if (back(now)) {
         // An undo before this one worked, though its answer was lost.
@@ -270,7 +282,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         throw fail('conflict', 'The card has been moved again since, so it was left where it is.')
       }
       await trello.move(token, cardId, listId, pos).catch(orThere(token, cardId, back))
-    }, input)
+    }, input))
     return { ok: true as const }
   })
 
@@ -349,24 +361,33 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (typed && (!link || link.length > 2000)) {
       throw fail('invalid_params', 'That is not a web address, or it says more than where the page is. Leave out any password, and what follows “?” or “#”.')
     }
-    await requireSame(cardId, input.workspaceId)
-    // Null when it is gone from Orca, as after a merge. The work can still be reported.
-    const workspaceId = await linkedWorkspace(cardId)
-    const text = doneComment(workspaceId && (await branchOf(workspaceId)), link)
-    return asMember(async ({ token }) => {
-      await commentOn(token, input, text)
-      if (!listId) {
-        return { move: null, notMoved: null }
-      }
-      // Not a failure as a whole: reporting again would add the comment again.
-      return move(token, cardId, listId).then(
-        (done) => ({ move: done, notMoved: null }),
-        async (error: Error) => {
-          await dropIfGone(error, token)
-          return { move: null, notMoved: error.message }
+    if (reporting.has(cardId)) {
+      // Two panels, or one that was opened again. The board needs to read it once.
+      throw fail('conflict', 'A report on this card is already being sent. Refresh in a moment to see it.')
+    }
+    reporting.add(cardId)
+    try {
+      await requireSame(cardId, input.workspaceId)
+      // The work can be reported without its branch: when the workspace is gone from Orca, as after a
+      // merge, or when Orca cannot tell now.
+      const branch = input.workspaceId && (await branchOf(input.workspaceId).catch(() => null))
+      return await asMember(async ({ token }) => {
+        await commentOn(token, input, doneComment(branch, link))
+        if (!listId) {
+          return { move: null, notMoved: null }
         }
-      )
-    }, input)
+        // Not a failure as a whole: reporting again would add the comment again.
+        return inTurn(cardId, () => move(token, cardId, listId)).then(
+          (done) => ({ move: done, notMoved: null }),
+          async (error: Error) => {
+            await dropIfGone(error, token)
+            return { move: null, notMoved: error.message }
+          }
+        )
+      }, input)
+    } finally {
+      reporting.delete(cardId)
+    }
   })
 
   const otherWorkspace = () =>
@@ -399,12 +420,13 @@ export default function activate(orca: OrcaWorkerApi): void {
     starting.add(cardId)
     let reserved = ''
     try {
-      const [linked, pending, tried, untried] = await Promise.all([
+      const [link, pending, tried, untried] = await Promise.all([
         linkedWorkspace(cardId),
         orca.storage.get(pendingKey(cardId)),
         orca.storage.get(triedKey(cardId)),
         input.surface === 'chat' ? untriedOrca() : null
       ])
+      const linked = link?.id ?? null
       if (linked && !pending) {
         return { workspaceId: linked, existing: true, surface: null, promptSent: true }
       }
@@ -436,7 +458,6 @@ export default function activate(orca: OrcaWorkerApi): void {
         throw fail('cancelled', 'The panel closed, so no agent was started.')
       }
       // Orca runs chats on this computer only.
-      const link = linked ? ((await orca.storage.get(linkKey(cardId))) as Link) : null
       const hostId = link?.hostId ?? input.hostId ?? 'local'
       // True while a chat is tried, so that no chat is woken for an agent in a terminal.
       let wantsChat = input.surface === 'chat' && hostId === 'local' && untried === null

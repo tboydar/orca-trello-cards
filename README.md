@@ -83,8 +83,9 @@ The plugin writes on a card only when you ask, because everyone on the board see
 - **When an agent starts**, if you tick the box above **Start agent**. It is off again for every card you open.
 - **When the work is ready**, if you open **Report the work to Trello** on a card with a workspace and press
   **Add comment**. It can also move the card. The panel fills in the pull request if one is linked to the
-  workspace in Orca (refresh to see a new one); otherwise paste it. Report before you delete the workspace. Orca can tell that an agent stopped, not that the work is done, so
-  the plugin never does this by itself.
+  workspace in Orca (refresh to see a new one); otherwise paste it, without what follows `?` or `#`. Report
+  before you delete the workspace. Orca can tell that an agent stopped, not that the work is done, so the plugin
+  never does this by itself.
 
 Comments always look like this, and hold nothing else about your computer:
 

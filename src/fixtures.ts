@@ -37,6 +37,7 @@ export const detail: CardDetail = {
   startUnsure: null,
   prompt: 'Work on this Trello card',
   workspaceId: null,
+  workspaceHostId: null,
   review: null,
   promptCut: false
 }
@@ -97,6 +98,7 @@ export const showcaseCard: CardDetail = {
   startUnsure: null,
   prompt: 'Work on this Trello card',
   workspaceId: null,
+  workspaceHostId: null,
   review: null,
   promptCut: false
 }
