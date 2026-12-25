@@ -4,7 +4,7 @@ An unofficial [Orca](https://orca.dev) plugin. Not affiliated with, or endorsed 
 
 - Browse a Trello board in the sidebar, search it, or show only your cards.
 - Read a card in four tabs: description, checklists, the latest 30 comments, and attachments, which
-  open in your browser. Move it to another list.
+  open in your browser. Move it to the bottom of another list, and undo that if it was the wrong one.
 - Add a card.
 - Start a coding agent on a card, in its own workspace, from the branch you choose.
 

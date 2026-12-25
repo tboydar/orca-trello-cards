@@ -73,6 +73,11 @@ const zh: Record<string, string> = {
   'Loading board': '載入看板中',
   'Loading card': '載入卡片中',
   'Moving card': '移動卡片中',
+  'Moved to the bottom of “{list}”.': '已移到「{list}」的最底部。',
+  'Undo move': '復原',
+  'The card is back where it was.': '卡片已回到原來的位置。',
+  'The card has been moved again since, so it was left where it is.':
+    '卡片之後又被移動過，因此維持在現在的位置。',
   'Adding card': '新增卡片中',
   'Creating workspace': '建立工作區中',
   'Opening workspace': '開啟工作區中',

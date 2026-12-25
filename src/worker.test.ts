@@ -117,6 +117,7 @@ test('loads a board, and moves a card', async () => {
   const seen = fakeTrello({
     [`GET /boards/${ids.board}/lists`]: { body: [{ id: ids.todo, name: 'To do' }] },
     [`GET /boards/${ids.board}/cards`]: { body: [rawCard] },
+    [`GET /cards/${ids.card}`]: { body: { idList: ids.todo, pos: 16384.5 } },
     [`PUT /cards/${ids.card}`]: { body: {} },
     'POST /cards': { body: { id: ids.other } }
   })
@@ -124,7 +125,8 @@ test('loads a board, and moves a card', async () => {
   const board = await worker.request('board.get', { boardId: ids.board })
   assert.equal(board.cards[0]!.mine, true)
   assert.deepEqual(board.cards[0]!.labels, ['red'])
-  await worker.request('card.move', { cardId: ids.card, listId: ids.doing })
+  const move = await worker.request('card.move', { cardId: ids.card, listId: ids.doing })
+  assert.deepEqual(move, { cardId: ids.card, from: { listId: ids.todo, pos: 16384.5 }, to: ids.doing })
   assert.deepEqual(JSON.parse(String(seen.at(-1)!.init.body)), { idList: ids.doing, pos: 'bottom' })
   assert.deepEqual(
     await worker.request('card.create', { listId: ids.todo, name: ' New ', description: '' }),
@@ -132,6 +134,27 @@ test('loads a board, and moves a card', async () => {
   )
   assert.equal(JSON.parse(String(seen.at(-1)!.init.body)).name, 'New')
   await assert.rejects(worker.request('board.get', { boardId: '../members/me' }), /not valid/)
+  await worker.deactivate()
+})
+
+test('puts a moved card back in its place, unless it was moved again since', async () => {
+  const move = { cardId: ids.card, from: { listId: ids.todo, pos: 16384.5 }, to: ids.doing }
+  const worker = await mountWorker(main, { host: mockHost(signedIn()) })
+  const now = (idList: string) =>
+    fakeTrello({
+      [`GET /cards/${ids.card}`]: { body: { idList, pos: 99 } },
+      [`PUT /cards/${ids.card}`]: { body: {} }
+    })
+  let seen = now(ids.doing)
+  await worker.request('card.moveBack', move)
+  assert.deepEqual(JSON.parse(String(seen.at(-1)!.init.body)), { idList: ids.todo, pos: 16384.5 })
+  seen = now(ids.other)
+  await assert.rejects(worker.request('card.moveBack', move), (e) => (e as { code: string }).code === 'conflict')
+  assert.ok(seen.every(({ init }) => init.method === 'GET'))
+  await assert.rejects(
+    worker.request('card.moveBack', { ...move, from: { listId: ids.todo, pos: 'top' as never } }),
+    /position is not valid/
+  )
   await worker.deactivate()
 })
 

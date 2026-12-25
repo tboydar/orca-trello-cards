@@ -171,7 +171,27 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('card.move', async (input) => {
     const cardId = requireId(input?.cardId, 'card')
     const listId = requireId(input?.listId, 'list')
-    await asMember(({ token }) => trello.move(token, cardId, listId))
+    return asMember(async ({ token }) => {
+      const from = await trello.place(token, cardId)
+      await trello.move(token, cardId, listId, 'bottom')
+      return { cardId, from, to: listId }
+    })
+  })
+
+  orca.panels.handle('card.moveBack', async (input) => {
+    const cardId = requireId(input?.cardId, 'card')
+    const listId = requireId(input?.from?.listId, 'list')
+    const { pos } = input.from
+    if (!Number.isFinite(pos)) {
+      throw fail('invalid_params', 'That position is not valid.')
+    }
+    await asMember(async ({ token }) => {
+      // Someone else may have moved it on since. Theirs is the newer choice, so it stands.
+      if ((await trello.place(token, cardId)).listId !== input.to) {
+        throw fail('conflict', 'The card has been moved again since, so it was left where it is.')
+      }
+      await trello.move(token, cardId, listId, pos)
+    })
     return { ok: true as const }
   })
 

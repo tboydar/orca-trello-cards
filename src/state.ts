@@ -1,6 +1,6 @@
 import { atom, derived, plugin, read, set, shell, update } from 'orca'
 import { dateText, t } from './i18n'
-import type { Board, BoardView, CardDetail, Project } from './protocol'
+import type { Board, BoardView, CardDetail, Move, Project } from './protocol'
 import { API_KEY } from './trello'
 
 type Session = {
@@ -33,6 +33,8 @@ export const onlyMine = atom('onlyMine', false, { persist: 'plugin' })
 export const busy = atom<string | null>(null)
 export const error = atom<string | null>(null)
 export const notice = atom<{ text: string; tone: 'success' | 'warning' } | null>(null)
+/** The last move, while it can still be taken back. */
+export const lastMove = atom<Move | null>(null)
 /** True while the panel asks whether to disconnect. */
 export const leaving = atom(false)
 const tell = (
@@ -59,6 +61,7 @@ function forgetAccount(): void {
   set(board, null)
   set(card, null)
   set(notice, null)
+  set(lastMove, null)
   set(search, '')
   set(newCard, { listId: '', name: '', description: '' })
 }
@@ -159,6 +162,7 @@ export const disconnect = () =>
 
 export const refresh = () =>
   run('Refreshing', async () => {
+    set(lastMove, null)
     await fetchBoards()
     if (read(card)) {
       await Promise.all([reloadCard(), fetchProjects()])
@@ -191,6 +195,7 @@ async function reloadCard(): Promise<void> {
 
 export const chooseBoard = (id: string) =>
   run('Loading board', async () => {
+    set(lastMove, null)
     set(boardId, id)
     set(board, null)
     await fetchBoard()
@@ -198,6 +203,7 @@ export const chooseBoard = (id: string) =>
 
 export const openCard = (id: string) =>
   run('Loading card', async () => {
+    set(lastMove, null)
     const [detail] = await Promise.all([
       plugin.request('card.get', { cardId: id }),
       fetchProjects()
@@ -239,16 +245,43 @@ export const moveCard = (listId: string) =>
     if (!current || current.listId === listId) {
       return
     }
-    await plugin.request('card.move', { cardId: current.id, listId })
-    changeCard(current.id, (now) => ({ ...now, listId }))
-    update(board, (now) =>
-      now
-        ? {
-            ...now,
-            cards: now.cards.map((item) => (item.id === current.id ? { ...item, listId } : item))
-          }
-        : now
-    )
+    set(lastMove, null)
+    const move = await plugin.request('card.move', { cardId: current.id, listId })
+    showIn(current.id, listId)
+    set(lastMove, move)
+  })
+
+/** Shows a card at the bottom of a list, which is where a move puts it. */
+function showIn(id: string, listId: string): void {
+  changeCard(id, (now) => ({ ...now, listId }))
+  update(board, (now) => {
+    const moved = now?.cards.find((item) => item.id === id)
+    return now && moved
+      ? { ...now, cards: [...now.cards.filter((item) => item !== moved), { ...moved, listId }] }
+      : now
+  })
+}
+
+export const undoMove = () =>
+  run('Moving card', async () => {
+    const move = read(lastMove)
+    if (!move) {
+      return
+    }
+    try {
+      await plugin.request('card.moveBack', move)
+    } catch (failure) {
+      if ((failure as { code?: string }).code === 'conflict') {
+        set(lastMove, null)
+      }
+      throw failure
+    }
+    set(lastMove, null)
+    showIn(move.cardId, move.from.listId)
+    // Said even when the board then fails to load, so nobody moves the card twice.
+    tell('The card is back where it was.')
+    // Only Trello knows its place among the other cards.
+    await fetchBoard()
   })
 
 export const startAgent = () =>

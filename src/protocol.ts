@@ -36,6 +36,8 @@ export type CardDetail = Card & {
   /** The workspace started from this card, while it still exists. */
   workspaceId: string | null
 }
+/** A move that can be taken back: where the card was, and the list it went to. */
+export type Move = { cardId: string; from: { listId: string; pos: number }; to: string }
 export type Project = { id: string; hostId: string | null; name: string }
 
 declare module 'orca' {
@@ -51,7 +53,10 @@ declare module 'orca' {
     'boards.list': { output: Board[] }
     'board.get': { input: { boardId: string }; output: BoardView }
     'card.get': { input: { cardId: string }; output: CardDetail }
-    'card.move': { input: { cardId: string; listId: string }; output: { ok: true } }
+    /** To the bottom of the list. */
+    'card.move': { input: { cardId: string; listId: string }; output: Move }
+    /** Puts the card back; `conflict` when it is no longer in the list it was moved to. */
+    'card.moveBack': { input: Move; output: { ok: true } }
     'card.create': {
       input: { listId: string; name: string; description: string }
       output: { cardId: string }

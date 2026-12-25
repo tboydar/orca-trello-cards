@@ -1,5 +1,5 @@
 // Trello REST client. Runs only in the worker, so the token never reaches the panel after connect.
-import type { Board, BoardView, Card, CardDetail } from './protocol'
+import type { Board, BoardView, Card, CardDetail, Move } from './protocol'
 
 /** Public by design: a Trello API key identifies the app and grants no access without a token.
  *  https://developer.atlassian.com/cloud/trello/guides/rest-api/authorization */
@@ -277,6 +277,14 @@ export const trello = {
         ? fail('unavailable', 'No answer from Trello. Refresh to see if the card was added before you try again.')
         : error
     }),
-  move: (token: string, cardId: string, listId: string) =>
-    call<unknown>(token, 'PUT', `/cards/${cardId}`, { idList: listId, pos: 'bottom' })
+  async place(token: string, cardId: string): Promise<Move['from']> {
+    const raw = await call<{ idList: string; pos: number }>(
+      token,
+      'GET',
+      `/cards/${cardId}?fields=idList,pos`
+    )
+    return { listId: raw.idList, pos: raw.pos }
+  },
+  move: (token: string, cardId: string, listId: string, pos: number | 'bottom') =>
+    call<unknown>(token, 'PUT', `/cards/${cardId}`, { idList: listId, pos })
 }

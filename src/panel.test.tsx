@@ -10,6 +10,8 @@ const base = {
   'projects.list': { projects, truncated: false }
 }
 
+const moved = { cardId: ids.card, from: { listId: ids.todo, pos: 16384 }, to: ids.doing }
+
 test('connects with a pasted token and shows the board', async () => {
   const host = mockHost({
     results: { 'shell.openExternal': { opened: true } },
@@ -56,7 +58,7 @@ test('moves a card and starts an agent', async () => {
   const host = mockHost({
     requests: {
       ...base,
-      'card.move': (input) => (sent.push(input), { ok: true as const }),
+      'card.move': (input) => (sent.push(input), moved),
       'card.start': (input) => (sent.push(input), { workspaceId: 'w1', existing: false, surface: 'chat', promptSent: true })
     }
   })
@@ -72,6 +74,47 @@ test('moves a card and starts an agent', async () => {
   assert.ok(shown.find({ type: 'Button', text: 'Open workspace' }))
   assert.deepEqual(shown.errors, [])
   await shown.unmount()
+})
+
+test('a move can be undone, also from the board, and only once', async () => {
+  const sent: unknown[] = []
+  const host = mockHost({
+    requests: { ...base, 'card.move': moved, 'card.moveBack': (input) => (sent.push(input), { ok: true as const }) }
+  })
+  const shown = await mount(panel, { host })
+  await shown.press({ type: 'ListItem', label: 'Fix login redirect' })
+  await shown.select({ label: 'List' }, ids.doing)
+  assert.ok(shown.find({ text: 'Moved to the bottom of “Doing”.' }))
+  await shown.press({ type: 'Button', text: 'Back to board' })
+  // The board shows it last in its new list, as Trello does.
+  assert.deepEqual(shown.findAll({ type: 'ListItem' }).map((item) => item.label), ['更新首頁文案', 'Fix login redirect'])
+  await shown.press({ type: 'Button', text: 'Undo move' })
+  assert.deepEqual(sent, [moved])
+  assert.deepEqual(shown.findAll({ type: 'ListItem' }).map((item) => item.label), ['Fix login redirect', '更新首頁文案'])
+  assert.equal(shown.find({ type: 'Button', text: 'Undo move' }), null)
+  assert.deepEqual(shown.errors, [])
+  await shown.unmount()
+})
+
+test('an undo that failed can be tried again, unless the card has moved on', async () => {
+  for (const [code, stays] of [['unavailable', true], ['conflict', false]] as const) {
+    const host = mockHost({
+      requests: {
+        ...base,
+        'card.move': moved,
+        'card.moveBack': () => {
+          throw hostError(code, 'No.')
+        }
+      }
+    })
+    const shown = await mount(panel, { host })
+    await shown.press({ type: 'ListItem', label: 'Fix login redirect' })
+    await shown.select({ label: 'List' }, ids.doing)
+    await shown.press({ type: 'Button', text: 'Undo move' })
+    assert.equal(shown.find({ label: 'List' })?.props.value, ids.doing)
+    assert.equal(shown.find({ type: 'Button', text: 'Undo move' }) !== null, stays)
+    await shown.unmount()
+  }
 })
 
 test('adds a card to the chosen list', async () => {
@@ -172,7 +215,7 @@ test('a board that is gone never lends its cards to the next one', async () => {
 test('going back during a move stays back', async () => {
   let finish = () => {}
   const host = mockHost({
-    requests: { ...base, 'card.move': () => new Promise((done) => (finish = () => done({ ok: true as const }))) }
+    requests: { ...base, 'card.move': () => new Promise((done) => (finish = () => done(moved))) }
   })
   const shown = await mount(panel, { host })
   await shown.press({ type: 'ListItem', label: 'Fix login redirect' })
