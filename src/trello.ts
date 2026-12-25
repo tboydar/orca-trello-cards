@@ -53,30 +53,30 @@ export function isWebLink(url: string): boolean {
 
 /** What a value in a web address is called when it opens something by itself. */
 const KEY_NAME = /token|secret|passw|pwd|key$|auth(?!ors?$)|sig$|signature|session|credential/i
-/** What such a value looks like, whatever it is called. */
-const KEY_VALUE = /^[\w.+/=~-]{24,}$/
-const ANCHOR = /^(issuecomment|discussion|pullrequestreview|note|diff)[-_]/
+/** Longer than any number or word a link needs, and shorter than a key. */
+const LONG = 24
+/** Places on a page that code hosts name themselves. */
+const ANCHOR = /^((issuecomment-|discussion_r|pullrequestreview-|note_)\d+|diff-[0-9a-f]+([LR]\d+)?)$/
 
-/** A web address that can go on a card for all to see: none that shows a password or key. A path can
- *  hold one too, which nothing can tell, so the person still sees the link before it is posted. */
+/** A web address that can go on a card for all to see: without a password, and with only short, harmless
+ *  parts after its path. A path can hold a key too, which nothing can tell, so the person still sees the
+ *  link before it is posted. */
 export function shareable(url: string): string | null {
   if (!isWebLink(url)) {
     return null
   }
-  const { username, password, href, searchParams, hash } = new URL(url)
-  let secret = username !== '' || password !== ''
-  for (const part of [searchParams, new URLSearchParams(hash.slice(1))]) {
-    part.forEach((value, name) => {
-      // A part without a name reads as a name.
-      secret ||= KEY_NAME.test(name) || KEY_VALUE.test(value) ||
-        (KEY_VALUE.test(name) && !ANCHOR.test(name))
-    })
-  }
-  return secret ? null : href
+  const { username, password, href, search, hash } = new URL(url)
+  const parts = [search, hash].flatMap((part) => part.slice(1).split('&'))
+  const secret = parts.some(
+    (part) => !ANCHOR.test(part) && (part.length >= LONG || KEY_NAME.test(part.split('=')[0]!))
+  )
+  return username || password || secret ? null : href
 }
 
+const ID = /^[0-9a-f]{24}$/i
+
 export function requireId(value: unknown, what: string): string {
-  if (typeof value !== 'string' || !/^[0-9a-f]{24}$/i.test(value)) {
+  if (typeof value !== 'string' || !ID.test(value)) {
     throw fail('invalid_params', `That ${what} id is not valid.`)
   }
   return value
@@ -203,7 +203,7 @@ function toId(raw: { id?: unknown } | null): { id: string } {
 
 /** Undoing a move depends on both parts, so an answer without them is no answer. */
 function toPlace(raw: { idList?: unknown; pos?: unknown } | null): Place {
-  if (typeof raw?.idList !== 'string' || !raw.idList || typeof raw.pos !== 'number') {
+  if (typeof raw?.idList !== 'string' || !ID.test(raw.idList) || typeof raw.pos !== 'number') {
     throw noAnswer()
   }
   return { listId: raw.idList, pos: raw.pos }
@@ -214,7 +214,17 @@ export const TOKEN_DAYS = 30
 
 export const trello = {
   me: (token: string) =>
-    call<{ id: string; fullName: string }>(token, 'GET', '/members/me?fields=fullName'),
+    call<{ id?: unknown; fullName?: unknown } | null>(
+      token,
+      'GET',
+      '/members/me?fields=fullName'
+    ).then((raw) => {
+      // Checked before it replaces a connection that works.
+      if (typeof raw?.id !== 'string' || !raw.id || typeof raw.fullName !== 'string') {
+        throw noAnswer()
+      }
+      return { id: raw.id, name: raw.fullName }
+    }),
   /** Whether Trello confirmed the token no longer works. */
   revoke: (token: string) =>
     call<unknown>(token, 'DELETE', `/tokens/${token}`).then(

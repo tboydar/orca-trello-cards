@@ -32,8 +32,8 @@ export type CardDetail = Card & {
   truncated: boolean
   /** True when the workspace exists but its agent has not started. */
   agentPending: boolean
-  /** True when an earlier start may have made a workspace that this card does not know of. */
-  startUnsure: boolean
+  /** Set when an earlier start may have made a workspace that this card does not know of: which one. */
+  startUnsure: number | null
   /** What an agent would get; `card.start` refuses if the card has changed since. */
   prompt: string
   /** The card is longer than what the agent gets of it. */
@@ -62,7 +62,8 @@ declare module 'orca' {
     }
     'session.connect': {
       input: { token: string }
-      output: { memberId: string; name: string; endsAt: number | null }
+      /** `oldLeft` when the connection this one replaces could not be revoked. */
+      output: { memberId: string; name: string; endsAt: number | null; oldLeft: boolean }
     }
     /** `revoked` is false when Trello could not be told; the local token is gone either way.
      *  `connectedAt` then helps to find it among the account's applications. `conflict` when another
@@ -86,8 +87,9 @@ declare module 'orca' {
     'agents.installed': { output: { agents: AgentChoice[]; untried: string | null } }
     'card.start': {
       /** `workspaceId` is the one on screen that still waits for its agent; null to make a new one.
-       *  `looked`: the person has checked in Orca that no earlier start is at work (`startUnsure`). */
-      input: Shown & { cardId: string; boardId: string; looked: boolean; workspaceId: string | null; projectId: string; hostId: string | null; agent: string; baseBranch?: string; prompt: string; surface: 'chat' | 'terminal'; comment: boolean }
+       *  `looked`: the `startUnsure` for which the person has checked in Orca that no agent is at work.
+       *  It counts for that start alone. */
+      input: Shown & { cardId: string; boardId: string; looked: number | null; workspaceId: string | null; projectId: string; hostId: string | null; agent: string; baseBranch?: string; prompt: string; surface: 'chat' | 'terminal'; comment: boolean }
       /** `conflict` when the card changed after `prompt` was read, or has another workspace or board by now,
        *  or when an earlier start is unsure and nobody `looked`. */
       /** `surface` is where the agent really started; null when it already had. */

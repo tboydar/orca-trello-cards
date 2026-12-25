@@ -104,10 +104,23 @@ test('revokes a connection that another one replaces, but not the same one', asy
     })
     const host = mockHost(signedIn())
     const worker = await mountWorker(main, { host })
-    await worker.request('session.connect', { token: next })
+    // Trello said no to the end of the old one, which the person must hear.
+    assert.equal((await worker.request('session.connect', { token: next })).oldLeft, revoked.length > 0)
     const gone = seen.filter(({ init }) => init.method === 'DELETE').map(({ url }) => new URL(url).pathname)
     assert.deepEqual(gone, revoked)
     assert.equal((JSON.parse(String(host.data().secrets['trello.session'])) as { token: string }).token, next)
+    await worker.deactivate()
+  }
+})
+
+test('an account Trello does not describe replaces no connection that works', async () => {
+  for (const body of [null, {}, { id: ids.other }, { id: '', fullName: 'x' }, { fullName: 'x' }]) {
+    const seen = fakeTrello({ 'GET /members/me': { body } })
+    const host = mockHost(signedIn())
+    const worker = await mountWorker(main, { host })
+    await assert.rejects(worker.request('session.connect', { token: token.replace(/./, 'z') }), /answered with an error/)
+    assert.equal((await worker.request('session.get')).connected, true)
+    assert.ok(seen.every(({ init }) => init.method === 'GET'))
     await worker.deactivate()
   }
 })
@@ -132,11 +145,14 @@ test('a damaged session record is forgotten instead of wedging the panel', async
     JSON.stringify({ token: '', member: { id: ids.me, name: 'Sam Lee' } }),
     JSON.stringify({ token: `${token}\n?`, member: { id: ids.me, name: 'Sam Lee' } })
   ]) {
+    const seen = fakeTrello({ [`DELETE /tokens/${token}`]: { body: {} } })
     const host = mockHost({ secrets: { 'trello.session': saved } })
     const worker = await mountWorker(main, { host })
     assert.equal((await worker.request('session.get')).connected, false, saved)
-    await new Promise((done) => setTimeout(done, 0))
+    await new Promise((done) => setTimeout(done, 5))
     assert.deepEqual(host.data().secrets, {}, saved)
+    // Nobody can disconnect it any more, so a token that is whole ends here.
+    assert.equal(seen.length, Number(saved.includes(`"${token}"`)), saved)
     await assert.rejects(worker.request('boards.list', me), /Connect your Trello account first/)
     await worker.deactivate()
   }
@@ -193,7 +209,7 @@ test('loads a board, and moves a card', async () => {
   assert.equal(JSON.parse(String(seen.at(-1)!.init.body)).name, 'New')
   await assert.rejects(worker.request('board.get', { ...me, boardId: '../members/me' }), /not valid/)
   // Without the place it came from, a move could not be undone, so it is not made.
-  const again = fakeTrello({ [`GET /cards/${ids.card}`]: { body: { idList: '', pos: 1 } } })
+  const again = fakeTrello({ [`GET /cards/${ids.card}`]: { body: { idList: 'unknown', pos: 1 } } })
   await assert.rejects(worker.request('card.move', { ...me, cardId: ids.card, listId: ids.doing }), /answered with an error/)
   assert.equal(again.length, 1)
   await worker.deactivate()
@@ -358,7 +374,7 @@ function startHost(agentFails = () => false, truncated = false) {
   })
 }
 const me = { memberId: ids.me }
-const startInput = { ...me, cardId: ids.card, boardId: ids.board, looked: false, workspaceId: null, projectId: 'p1', hostId: 'local', agent: 'claude', baseBranch: 'dev', surface: 'terminal' as const, comment: false }
+const startInput = { ...me, cardId: ids.card, boardId: ids.board, looked: null, workspaceId: null, projectId: 'p1', hostId: 'local', agent: 'claude', baseBranch: 'dev', surface: 'terminal' as const, comment: false }
 
 test('starts one workspace per card and reuses it', async () => {
   fakeTrello({ [`GET /cards/${ids.card}`]: { body: rawCard } })
@@ -477,7 +493,7 @@ test('reports the work with its branch and link, then moves the card', async () 
     [{ body: { idList: ids.doing } }, /Refresh to see if the card was moved/],
     // Not where it was sent.
     [{ body: { idList: ids.todo, pos: 5 } }, /Refresh to see if the card was moved/],
-    [{ body: { idList: '', pos: 5 } }, /Refresh to see if the card was moved/]
+    [{ body: { idList: 'unknown', pos: 5 } }, /Refresh to see if the card was moved/]
   ] as const) {
     seen = fakeTrello({ ...answers, [`PUT /cards/${ids.card}`]: answer })
     const { move, notMoved } = await worker.request('card.report', { ...report, link: '' })
@@ -490,7 +506,8 @@ test('reports the work with its branch and link, then moves the card', async () 
   for (const bad of ['file:///etc', 'https://me:secret@example.com/pull/7', 'https://token@example.com/7',
     'https://example.com/7?access_token=x', 'https://example.com/7?a=1&api_key=x', 'https://example.com/7#id_token=x',
     'https://example.com/7?authorization=x', 'https://example.com/7#Authorization=x', `https://example.com/7?ref=${token}`,
-    `https://example.com/7#${token}`, `https://example.com/7?${token}`]) {
+    `https://example.com/7#${token}`, `https://example.com/7?${token}`,
+    'https://example.com/7#q83vEjRW+eJq/83vEjRWeJo=', 'https://example.com/7?a=q83vEjRW%2BeJq%2F83vEj']) {
     await assert.rejects(worker.request('card.report', { ...report, link: bad }), /web address/)
   }
   await assert.rejects(worker.request('card.report', { ...report, workspaceId: 'w0' }), /another workspace/)
@@ -617,11 +634,13 @@ test('storage that fails neither blocks the next start nor offers a second agent
     assert.equal(host.callsOf('agent.launch').length, launched, fails)
     const now = await worker.request('card.get', { ...me, cardId: ids.card })
     assert.deepEqual([now.workspaceId, now.agentPending], [...after], fails)
-    assert.equal(now.startUnsure, after[0] === null && made === 1)
-    if (now.startUnsure) {
+    assert.equal(now.startUnsure !== null, after[0] === null && made === 1)
+    if (now.startUnsure !== null) {
       await assert.rejects(worker.request('card.start', input), /earlier start/)
       assert.equal(host.callsOf('workspace.create').length, 1)
-      await worker.request('card.start', { ...input, looked: true })
+      // Another start, such as one that was looked up before this one, is not the one to be sure of.
+      await assert.rejects(worker.request('card.start', { ...input, looked: now.startUnsure - 1 }), /earlier start/)
+      await worker.request('card.start', { ...input, looked: now.startUnsure })
       assert.equal((await worker.request('card.get', { ...me, cardId: ids.card })).workspaceId, 'w1')
       assert.equal(data.has(tried), false)
       await worker.deactivate()
@@ -707,7 +726,7 @@ test('opens a chat through the orca command, with the card text as one argument'
   assert.deepEqual(calls[0]!.slice(-3), ['--surface', 'chat', '--json'])
   assert.equal(host.callsOf('workspace.create').length, 0)
   // Orca does not list that workspace, which must not read as room for a second agent.
-  assert.equal((await worker.request('card.get', { ...me, cardId: ids.card })).startUnsure, true)
+  assert.equal(typeof (await worker.request('card.get', { ...me, cardId: ids.card })).startUnsure, 'number')
   await assert.rejects(worker.request('card.start', chat), /earlier start/)
   assert.equal(calls.length, 1)
   await worker.deactivate()
@@ -886,7 +905,7 @@ test('keeps the workspace an odd answer names, and never takes the one of anothe
     const input = { ...startInput, prompt, surface: 'chat' as const }
     await assert.rejects(worker.request('card.start', input), /does not know|before you start again/)
     const now = await worker.request('card.get', { ...me, cardId: ids.card })
-    assert.deepEqual([now.workspaceId, now.agentPending, now.startUnsure], [linked, false, linked === null])
+    assert.deepEqual([now.workspaceId, now.agentPending, now.startUnsure !== null], [linked, false, linked === null])
     // No second agent, not even in a worker that has started anew.
     await worker.deactivate()
     const next = await mountWorker(main, { host })
@@ -1061,6 +1080,7 @@ test('wakes a chat Orca saved but never started, once, and never starts another'
     ['two', 'two', 0, false],
     // Orca's own words are not the agent's.
     ['system', 'system', 1, false],
+    ['error', 'error', 1, false],
     ['odd', 'odd', 0, false]
   ] as const) {
     const host = startHost()
@@ -1086,7 +1106,7 @@ test('wakes a chat Orca saved but never started, once, and never starts another'
       if (what === 'agent read') {
         const user = { kind: 'message', role: 'user', text: now === 'other card' ? 'Something else' : prompt }
         return reply({
-          entries: now === 'answers' ? [user, { kind: 'message', role: 'assistant', text: 'On it.' }] : now === 'odd' ? [user, null] : now === 'system' ? [user, { kind: 'message', role: 'system', text: 'Ready.' }] : [user],
+          entries: now === 'answers' ? [user, { kind: 'message', role: 'assistant', text: 'On it.' }] : now === 'odd' ? [user, null] : now === 'system' ? [user, { kind: 'message', role: 'system', text: 'Ready.' }] : now === 'error' ? [user, { kind: 'error', text: 'No.' }] : [user],
           ...(now === 'starting' ? { state: 'working' } : {})
         })
       }
@@ -1142,8 +1162,26 @@ test('a chat that was woken in a workspace Orca does not list still asks before 
   prompt = (await worker.request('card.get', { ...me, cardId: ids.card })).prompt
   const chat = { ...startInput, prompt, surface: 'chat' as const }
   assert.equal((await worker.request('card.start', chat)).surface, 'chat')
-  assert.equal((await worker.request('card.get', { ...me, cardId: ids.card })).startUnsure, true)
+  assert.equal(typeof (await worker.request('card.get', { ...me, cardId: ids.card })).startUnsure, 'number')
   await worker.deactivate()
+})
+
+test('after a list that was cut short, a workspace is not taken for a new one by its name', async () => {
+  fakeTrello({ [`GET /cards/${ids.card}`]: { body: rawCard } })
+  for (const truncated of [false, true]) {
+    const host = startHost()
+    host.respond('workspace.list', { workspaces: [], truncated })
+    host.respond('workspace.create', () => {
+      const old = { id: 'w7', kind: 'worktree', name: 'trello-12-fix-login-redirect', path: '/x', branch: 'x', hostId: 'local', projectId: 'p1' }
+      host.respond('workspace.list', { workspaces: [old], truncated: false })
+      throw hostError('timeout', 'No answer.')
+    })
+    const worker = await mountWorker(main, { host })
+    const { prompt } = await worker.request('card.get', { ...me, cardId: ids.card })
+    await assert.rejects(worker.request('card.start', { ...startInput, prompt }))
+    assert.equal((await worker.request('card.get', { ...me, cardId: ids.card })).workspaceId, truncated ? null : 'w7')
+    await worker.deactivate()
+  }
 })
 
 test('a new workspace has nothing left of one that is gone', async () => {
@@ -1155,7 +1193,7 @@ test('a new workspace has nothing left of one that is gone', async () => {
   const { prompt } = await worker.request('card.get', { ...me, cardId: ids.card })
   await worker.request('card.start', { ...startInput, prompt })
   const now = await worker.request('card.get', { ...me, cardId: ids.card })
-  assert.deepEqual([now.workspaceId, now.agentPending, now.startUnsure], ['w1', false, false])
+  assert.deepEqual([now.workspaceId, now.agentPending, now.startUnsure], ['w1', false, null])
   assert.equal((await worker.request('card.start', { ...startInput, prompt })).existing, true)
   await worker.deactivate()
 })

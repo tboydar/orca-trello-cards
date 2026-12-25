@@ -149,6 +149,8 @@ const zh: Record<string, string> = {
     'Trello 沒有回應。請先重新整理，確認卡片有沒有移動，再決定是否重試。',
   'This card has another workspace by now, or none. Refresh to see it.':
     '這張卡片的工作區已經更換或解除連結。請重新整理後再看。',
+  'An earlier connection was replaced, but Trello could not be told. In your Trello account settings, revoke the older “Card Panel for Orca”.':
+    '先前的連線已被取代，但無法通知 Trello。請到 Trello 帳號設定撤銷較舊的「Card Panel for Orca」。',
   'Another Trello account is connected by now. Refresh to see it.':
     '現在連接的是另一個 Trello 帳號。請重新整理後再看。',
   'This card has moved to another board.': '這張卡片已移到另一個看板。',

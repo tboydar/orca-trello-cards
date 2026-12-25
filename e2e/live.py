@@ -97,7 +97,9 @@ def main():
 
     if a.start:
         listed = lambda: json.loads(subprocess.run(["orca", "worktree", "ps", "--json"], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=30).stdout)["result"]["worktrees"]
-        old = {r["identity"]["key"] for r in listed()}
+        running = lambda rows: {x["address"] for r in rows for x in r["agents"]}
+        before_rows = listed()
+        old = {r["identity"]["key"] for r in before_rows}
         branch = [{"type": {"label": w["branch"]}, "text": a.branch}] if a.branch else []
         act("3-start", pick, open_card, {"select": {"label": w["project"]}, "value": f"{project[0]['hostId'] or ''}|{project[0]['id']}"},
             {"select": {"label": w["agent"]}, "value": a.agent},
@@ -111,6 +113,7 @@ def main():
         rows = listed()
         check("exactly one workspace was made", ["identity:" + r["identity"]["key"] for r in rows if r["identity"]["key"] not in old] == [workspace])
         agents = next(r for r in rows if "identity:" + r["identity"]["key"] == workspace)["agents"]
+        check("exactly one agent was started in all of Orca", len(running(rows) - running(before_rows)) == 1)
         chats = [x["address"].startswith("orca_session_id:") for x in agents]
         check(f"exactly one agent runs, in a {a.surface}", chats == [a.surface == "chat"])
         if a.surface == "chat":
@@ -118,7 +121,7 @@ def main():
             answered = False
             for _ in range(20):
                 out = subprocess.run(["orca", "agent", "read", agents[0]["orcaSessionId"], "--json"], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=30).stdout
-                answered = any(e["role"] == "assistant" if e.get("role") else e.get("kind", "message") != "message" for e in json.loads(out)["result"]["entries"])
+                answered = any(e["role"] == "assistant" if e.get("role") else e.get("kind") in ("tool", "approval", "question") for e in json.loads(out)["result"]["entries"])
                 if answered:
                     break
                 time.sleep(2)

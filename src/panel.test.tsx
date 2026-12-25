@@ -19,7 +19,7 @@ test('connects with a pasted token and shows the board', async () => {
     requests: {
       ...base,
       'session.get': { connected: false, memberId: null, name: null, canStoreToken: true, endsAt: null },
-      'session.connect': { memberId: ids.me, name: 'Sam Lee', endsAt: null }
+      'session.connect': { memberId: ids.me, name: 'Sam Lee', endsAt: null, oldLeft: true }
     }
   })
   const shown = await mount(panel, { host })
@@ -31,6 +31,7 @@ test('connects with a pasted token and shows the board', async () => {
   await shown.type({ label: 'Trello token' }, token)
   await shown.press({ type: 'Button', text: 'Connect' })
   assert.ok(shown.find({ type: 'ListItem', label: 'Fix login redirect' }))
+  assert.ok(shown.find({ type: 'Callout', text: /An earlier connection was replaced/ }))
   assert.deepEqual(shown.errors, [])
   assert.deepEqual(shown.refusals, [])
   assert.ok(!JSON.stringify(shown.persisted).includes(token))
@@ -70,7 +71,7 @@ test('moves a card and starts an agent', async () => {
   await shown.press({ type: 'Button', text: 'Start agent' })
   assert.deepEqual(sent, [
     { memberId: ids.me, cardId: ids.card, listId: ids.doing },
-    { surface: 'chat', prompt: 'Work on this Trello card', memberId: ids.me, cardId: ids.card, boardId: ids.board, looked: false, workspaceId: null, projectId: 'p1', hostId: 'local', agent: 'claude', baseBranch: 'dev', comment: false }
+    { surface: 'chat', prompt: 'Work on this Trello card', memberId: ids.me, cardId: ids.card, boardId: ids.board, looked: null, workspaceId: null, projectId: 'p1', hostId: 'local', agent: 'claude', baseBranch: 'dev', comment: false }
   ])
   assert.ok(shown.find({ type: 'Button', text: 'Open workspace' }))
   assert.deepEqual(shown.errors, [])
@@ -467,7 +468,7 @@ test('a lost connection leaves nothing of the old account', async () => {
         if (gone) throw hostError('consent_required', 'Trello no longer accepts this connection. Connect again.')
         return boards
       },
-      'session.connect': { memberId: ids.me, name: 'Someone else', endsAt: null }
+      'session.connect': { memberId: ids.me, name: 'Someone else', endsAt: null, oldLeft: false }
     }
   })
   const shown = await mount(panel, { host })
@@ -598,17 +599,62 @@ test('tries again with the agent that was tried first, though another list is sh
   await shown.unmount()
 })
 
+test('a start uses what the form says when Orca did not tell its version', async () => {
+  const sent: string[] = []
+  const host = mockHost({
+    requests: {
+      ...base,
+      'agents.installed': () => {
+        throw hostError('timeout', 'No answer.')
+      },
+      'card.start': ({ surface }) => {
+        sent.push(surface)
+        return { workspaceId: 'w1', existing: false, surface: 'terminal', promptSent: true, commented: null }
+      }
+    }
+  })
+  const shown = await mount(panel, { host })
+  await shown.press({ type: 'ListItem', label: 'Fix login redirect' })
+  assert.ok(shown.find({ text: /does not tell its version, so the agent will open in a terminal/ }))
+  await shown.press({ type: 'Button', text: 'Start agent' })
+  assert.deepEqual(sent, ['terminal'])
+  await shown.unmount()
+})
+
+test('opens no card with the choices of the one before', async () => {
+  let fails = false
+  const host = mockHost({
+    requests: {
+      ...base,
+      'projects.list': () => {
+        if (fails) throw hostError('unavailable', 'No projects now.')
+        return base['projects.list']
+      }
+    }
+  })
+  const shown = await mount(panel, { host })
+  await shown.press({ type: 'ListItem', label: 'Fix login redirect' })
+  await shown.press({ type: 'Button', text: 'Back to board' })
+  fails = true
+  await shown.press({ type: 'ListItem', label: 'Fix login redirect' })
+  assert.equal(shown.find({ type: 'Button', text: 'Start agent' }), null)
+  assert.ok(shown.find({ text: /No projects now/ }))
+  await shown.unmount()
+})
+
 test('starts again after an unsure start only once the person has looked', async () => {
-  const sent: boolean[] = []
-  let startUnsure = true
+  const sent: (number | null)[] = []
+  let startUnsure: number | null = 1
   const host = mockHost({
     requests: {
       ...base,
       'card.get': () => ({ ...detail, startUnsure }),
       'card.start': ({ looked }) => {
         sent.push(looked)
-        if (sent.length === 1) throw hostError('action_failed', 'Orca gave no clear answer.')
-        startUnsure = false
+        if (sent.length === 1) {
+          startUnsure = 2
+          throw hostError('action_failed', 'Orca gave no clear answer.')
+        }
         return { workspaceId: 'w1', existing: false, surface: 'chat', promptSent: true, commented: null }
       }
     }
@@ -624,8 +670,12 @@ test('starts again after an unsure start only once the person has looked', async
     await shown.toggle(looked)
     await shown.press({ type: 'Button', text: 'Start agent' })
   }
-  assert.deepEqual(sent, [true, true])
+  assert.deepEqual(sent, [1, 2])
   assert.ok(shown.find({ type: 'Button', text: 'Open workspace' }))
+  // It went well, but Orca does not list the workspace. That is a start nobody has looked for yet.
+  startUnsure = 3
+  await shown.press({ type: 'IconButton', label: 'Refresh' })
+  assert.equal(start()?.props.disabled, true)
   await shown.unmount()
 })
 
@@ -718,12 +768,15 @@ test('shows the board again when it is unsure whether a card was added', async (
       ...base,
       'board.get': () => ({ ...view, cards }),
       'card.create': () => {
-        cards = [...cards, { ...view.cards[0]!, id: ids.other, number: 13, name: 'Added after all' }]
+        cards = [...cards, { ...view.cards[0]!, id: ids.other, number: 13, name: 'Added after all', mine: false }]
         throw hostError('unavailable', 'No answer from Trello. Refresh to see if the card was added before you try again.')
       }
     }
   })
   const shown = await mount(panel, { host })
+  // Neither of these may hide it.
+  await shown.toggle({ type: 'Checkbox', label: 'Only my cards' })
+  await shown.type({ label: 'Search cards' }, 'login')
   await shown.toggle({ type: 'Collapsible', label: 'New card' })
   await shown.type({ label: 'Title' }, 'Added after all')
   await shown.press({ type: 'Button', text: 'Add card' })

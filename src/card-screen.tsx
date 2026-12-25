@@ -50,7 +50,7 @@ function ProjectFields() {
 function AgentFields() {
   const working = read(busy)
   const version = read(untried)
-  const unsure = read(card)?.startUnsure === true
+  const unsure = typeof read(card)?.startUnsure === 'number'
   return (
     <>
       <Select

@@ -258,6 +258,8 @@ const LOOK_EVERY_MS = 1_500
 /** Looks at a silent chat before it is woken, and in all. */
 const LOOKS_BEFORE_WAKING = 3
 const LOOKS = 15
+/** What a chat holds besides messages once its agent does something. */
+const AT_WORK = ['tool', 'approval', 'question']
 
 /** What a command that only reads or sends answers, or null when it fails. */
 async function result<T>(args: string[], timeout = LOOKUP_MS): Promise<T | null> {
@@ -323,7 +325,7 @@ export async function wakeChat(workspaceId: string, prompt: string): Promise<boo
       return false
     }
     // Tool calls have a kind but no role. A message without a role says nothing about who wrote it.
-    if (entries.some(({ kind, role }) => (role ? role === 'assistant' : kind && kind !== 'message'))) {
+    if (entries.some(({ kind, role }) => (role ? role === 'assistant' : AT_WORK.includes(kind ?? '')))) {
       return true
     }
     // A chat that is starting has a state; one that was never started has none.

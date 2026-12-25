@@ -17,7 +17,7 @@ const linkKey = (cardId: string) => `workspace.${cardId}`
 
 /** Set while a card's workspace exists but its agent has not started. */
 const pendingKey = (cardId: string) => `pending.${cardId}`
-/** Set before a workspace is created, until it is sure what came of it. Means nothing on a card that
+/** When a workspace was about to be created, until it is sure what came of it. Means nothing on a card that
  *  has a workspace. */
 const triedKey = (cardId: string) => `tried.${cardId}`
 
@@ -79,6 +79,11 @@ export default function activate(orca: OrcaWorkerApi): void {
       void inTurn(async () => {
         if ((await orca.secrets.get(SESSION)) === saved) {
           await orca.secrets.delete(SESSION)
+          // Nobody can disconnect it any more, so what is left of it is revoked here.
+          const token = /"token":"([\w-]{32,256})"/.exec(saved)?.[1]
+          if (token && !(await trello.revoke(token))) {
+            orca.log('A damaged Trello connection was deleted, but could not be revoked.')
+          }
         }
       }).catch(() => undefined)
       return null
@@ -150,16 +155,14 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('session.connect', (input) =>
     inTurn(async () => {
       const token = requireToken(input?.token)
-      const me = await trello.me(token)
-      const member = { id: me.id, name: me.fullName }
+      const member = await trello.me(token)
       const connectedAt = Date.now()
       const before = await readSession()
       await orca.secrets.set(SESSION, JSON.stringify({ token, member, connectedAt } satisfies Session))
       // Connected in another panel. Nothing here can use or revoke that token once it is replaced.
-      if (before && before.token !== token && !(await trello.revoke(before.token))) {
-        orca.log('Trello could not be told to revoke the connection that was replaced.')
-      }
-      return { memberId: member.id, name: member.name, endsAt: endOf(connectedAt) }
+      const oldLeft =
+        before !== null && before.token !== token && !(await trello.revoke(before.token))
+      return { memberId: member.id, name: member.name, endsAt: endOf(connectedAt), oldLeft }
     })
   )
 
@@ -202,7 +205,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       promptCut: promptIsCut(card),
       workspaceId: linked,
       agentPending,
-      startUnsure: linked === null && tried === true && !starting.has(cardId),
+      startUnsure: linked === null && typeof tried === 'number' && !starting.has(cardId) ? tried : null,
       review: linked && !agentPending ? await linkedReview(linked) : null
     }
   })
@@ -389,7 +392,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         // Made for the project another panel chose, which is not what this person sees.
         throw otherWorkspace()
       }
-      if (!linked && tried && input.looked !== true) {
+      if (!linked && tried && input.looked !== tried) {
         throw fail(
           'conflict',
           "An earlier start may have created a workspace. Look in Orca's sidebar before you start again."
@@ -484,9 +487,8 @@ export default function activate(orca: OrcaWorkerApi): void {
         await orca.storage.delete(pendingKey(cardId))
         throw fail('invalid_params', 'The workspace is gone. Choose a project to start again.')
       }
-      const before = new Set(
-        (await orca.host.call('workspace.list')).workspaces.map((workspace) => workspace.id)
-      )
+      const first = await orca.host.call('workspace.list')
+      const before = new Set(first.workspaces.map((workspace) => workspace.id))
       const name = workspaceName(card)
       // Cards of two boards can share a number and title. One at a time, or a lost one could be
       // taken for the other.
@@ -517,7 +519,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       await orca.storage.delete(pendingKey(cardId))
       // Kept until the outcome is sure. Whatever fails from here on, even storage or this worker, nobody
       // starts a second agent without being told to look first.
-      await orca.storage.set(triedKey(cardId), true)
+      await orca.storage.set(triedKey(cardId), Date.now())
       const settled = () => orca.storage.delete(triedKey(cardId)).catch(() => undefined)
       /** A workspace Orca does not list reads as gone, and must not make room for a second one. */
       const settledIn = async (workspaceId: string) => {
@@ -570,7 +572,8 @@ export default function activate(orca: OrcaWorkerApi): void {
           told?.workspaceId ??
           here.find((workspace) => told?.path && workspace.path === told.path)?.id ??
           here.find((workspace) => mentions(message, workspace.id))?.id ??
-          (alike.length === 1 ? alike[0]!.id : null)
+          // After a list that was cut short, an old one can look new. Then only Orca's own word counts.
+          (alike.length === 1 && !first.truncated ? alike[0]!.id : null)
         const lookFirst = (reason: string) =>
           fail(
             'action_failed',

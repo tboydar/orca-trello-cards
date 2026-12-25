@@ -185,9 +185,15 @@ export const authorize = () =>
 
 export const connect = () =>
   run('Connecting', async () => {
-    const { memberId, name, endsAt } = await plugin.request('session.connect', { token: read(tokenDraft) })
+    const { oldLeft, ...now } = await plugin.request('session.connect', { token: read(tokenDraft) })
     set(tokenDraft, '')
-    set(session, { connected: true, memberId, name, canStoreToken: true, endsAt })
+    set(session, { connected: true, canStoreToken: true, ...now })
+    if (oldLeft) {
+      tell(
+        'An earlier connection was replaced, but Trello could not be told. In your Trello account settings, revoke the older “Card Panel for Orca”.',
+        'warning'
+      )
+    }
     await fetchBoards()
   })
 
@@ -236,7 +242,7 @@ async function fetchChoices(): Promise<void> {
   const [{ projects: found, truncated }, orca] = await Promise.all([
     plugin.request('projects.list'),
     // Without the list the form offers the usual agents.
-    plugin.request('agents.installed').catch(() => ({ agents: [], untried: null }))
+    plugin.request('agents.installed').catch(() => ({ agents: [], untried: '' }))
   ])
   set(installed, orca.agents)
   set(untried, orca.untried)
@@ -294,19 +300,21 @@ export const openCard = (id: string) =>
     if (read(lastMove)?.cardId !== id) {
       set(lastMove, null)
     }
+    let detail: CardDetail | undefined
     await together(
-      plugin.request('card.get', { ...shown(), cardId: id }).then((detail) => {
-        if (hasLeft(detail)) {
-          return
-        }
-        set(cardTab, 'description')
-        set(comment, false)
-        set(looked, false)
-        newReport(detail.review)
-        set(card, detail)
+      plugin.request('card.get', { ...shown(), cardId: id }).then((found) => {
+        detail = found
       }),
       fetchChoices()
     )
+    // Only once all is there, or it would offer the choices of the card before.
+    if (detail && !hasLeft(detail)) {
+      set(cardTab, 'description')
+      set(comment, false)
+      set(looked, false)
+      newReport(detail.review)
+      set(card, detail)
+    }
   })
 
 export const createCard = async () => {
@@ -319,6 +327,8 @@ export const createCard = async () => {
   await run('Adding card', async () => {
     await plugin.request('card.create', { ...shown(), ...draft, listId }).catch(async (failure) => {
       // It may be there although the answer was lost, so the board shows it before anyone tries again.
+      set(search, '')
+      set(onlyMine, false)
       await fetchBoard().catch(() => undefined)
       throw failure
     })
@@ -417,24 +427,24 @@ export const startAgent = () =>
         prompt: current.prompt,
         cardId: current.id,
         boardId: current.boardId,
-        looked: read(looked),
+        looked: read(looked) ? current.startUnsure : null,
         workspaceId: current.workspaceId,
         ...target,
         agent: read(startWith),
-        surface: read(surface),
+        // As the form says beside it.
+        surface: read(untried) === null ? read(surface) : 'terminal',
         comment: read(comment)
       },
       // Creating a worktree also runs the project's setup.
       { timeoutMs: 120_000 }
     ).catch(async (failure: { code?: string }) => {
       // The start may have got part of the way, so show what the card has now.
-      set(looked, false)
       await reloadCard().catch(() => undefined)
       throw failure.code === 'timeout'
         ? new Error('This is taking long, and the workspace may still be on its way. Refresh in a moment.')
         : failure
-    })
-    changeCard(current.id, (now) => ({ ...now, workspaceId, agentPending: false, startUnsure: false }))
+    }).finally(() => set(looked, false))
+    changeCard(current.id, (now) => ({ ...now, workspaceId, agentPending: false, startUnsure: null }))
     const wanted = read(surface)
     if (existing) {
       tell('This card already has a workspace.')
