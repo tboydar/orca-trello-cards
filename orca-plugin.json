@@ -29,8 +29,7 @@
         "entry": "src/panel.tsx",
         "ui": "components"
       }
-    ],
-    "mcpServers": [{ "name": "trello", "url": "https://mcp.trello.com/v1" }]
+    ]
   },
   "capabilities": [
     { "kind": "storage:own" },

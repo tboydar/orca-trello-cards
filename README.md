@@ -7,8 +7,6 @@ An unofficial [Orca](https://orca.dev) plugin. Not affiliated with, or endorsed 
   open in your browser. Move it to another list.
 - Add a card.
 - Start a coding agent on a card, in its own workspace, from the branch you choose.
-- Offers Trello's official MCP server (`https://mcp.trello.com/v1`) to your agents. It has its own
-  sign-in, under Settings → MCP servers.
 
 Needs Orca 1.4.276 or newer, on macOS, Windows or Linux. So far it has only been tried on macOS: it uses
 nothing specific to one system, but **Windows and Linux are untested**. Please
@@ -42,6 +40,12 @@ Agents open in Orca's Chat UI unless you choose **Terminal**. Orca's plugin API 
 for a chat the plugin runs the command-line tool inside your Orca app, without a shell. Where that cannot
 work (projects on SSH hosts, Windows, or an agent without a chat), the agent starts in a terminal and the
 panel says so.
+
+**Agents get no access to Trello from this plugin.** They get the card text you see before you start them, and
+nothing else: your token stays in the plugin, and it adds no MCP server. If you want agents to read and change
+Trello themselves, add Trello's official MCP server (`https://mcp.trello.com/v1`) under Settings → MCP servers
+and sign in there. Know what that opens: an agent then reaches every board that sign-in allows, without this
+panel's preview or its check for changed cards, and text on a shared card could steer it there.
 
 Like every Orca plugin with a worker, it runs Node.js code with your user account's access.
 
