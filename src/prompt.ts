@@ -3,18 +3,24 @@ import type { CardText } from './trello'
 /** The panel shows whole cards, so an agent told less is told so in the prompt. */
 const MAX_CARD_TEXT = 8000
 
-/** Anyone who can edit the card writes this text, so the prompt marks it as data. */
-export function cardPrompt(card: CardText): string {
+function cardText(card: CardText): string {
   const checklists = card.checklists.map((list) =>
     [`${list.name}:`, ...list.items.map((item) => `- [${item.done ? 'x' : ' '}] ${item.name}`)].join(
       '\n'
     )
   )
-  const text = [`Title: ${card.name}`, card.description.trim(), ...checklists]
+  return [`Title: ${card.name}`, card.description.trim(), ...checklists]
     .filter(Boolean)
     .join('\n\n')
     // Card text cannot close the block it is quoted in.
     .replace(/<(\/?)trello-card/gi, '<$1 trello-card')
+}
+
+export const promptIsCut = (card: CardText) => cardText(card).length > MAX_CARD_TEXT
+
+/** Anyone who can edit the card writes this text, so the prompt marks it as data. */
+export function cardPrompt(card: CardText): string {
+  const text = cardText(card)
   const shown =
     text.length > MAX_CARD_TEXT
       ? `${text.slice(0, MAX_CARD_TEXT)}\n[Cut here. The full text is on the card.]`

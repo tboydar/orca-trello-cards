@@ -33,6 +33,8 @@ export type CardDetail = Card & {
   agentPending: boolean
   /** What an agent would get; `card.start` refuses if the card has changed since. */
   prompt: string
+  /** The card is longer than what the agent gets of it. */
+  promptCut: boolean
   /** The workspace started from this card, while it still exists. */
   workspaceId: string | null
   /** The pull or merge request Orca has linked to that workspace. */
@@ -58,8 +60,8 @@ declare module 'orca' {
     'boards.list': { output: Board[] }
     'board.get': { input: { boardId: string }; output: BoardView }
     'card.get': { input: { cardId: string }; output: CardDetail }
-    /** To the bottom of the list. */
-    'card.move': { input: { cardId: string; listId: string }; output: Move }
+    /** To the bottom of the list. Null when the card was in that list already; it then stays put. */
+    'card.move': { input: { cardId: string; listId: string }; output: Move | null }
     /** Puts the card back; `conflict` when it is no longer where the move put it. */
     'card.moveBack': { input: Move; output: { ok: true } }
     'card.create': {
@@ -72,8 +74,9 @@ declare module 'orca' {
      *  version when chats were not tried on it (empty when unknown): agents then open in a terminal. */
     'agents.installed': { output: { agents: AgentChoice[]; untried: string | null } }
     'card.start': {
-      input: { cardId: string; projectId: string; hostId: string | null; agent: string; baseBranch?: string; prompt: string; surface: 'chat' | 'terminal'; comment: boolean }
-      /** `conflict` when the card changed after `prompt` was read. */
+      /** `workspaceId` is the one on screen that still waits for its agent; null to make a new one. */
+      input: { cardId: string; workspaceId: string | null; projectId: string; hostId: string | null; agent: string; baseBranch?: string; prompt: string; surface: 'chat' | 'terminal'; comment: boolean }
+      /** `conflict` when the card changed after `prompt` was read, or has another workspace by now. */
       /** `surface` is where the agent really started; null when it already had. */
       output: {
         workspaceId: string

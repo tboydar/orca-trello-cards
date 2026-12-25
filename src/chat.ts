@@ -136,6 +136,18 @@ function parse(out: string): Reply {
   return reply
 }
 
+/** What cannot be read came after the command ran, so what it did is unknown. */
+async function orChanged<T>(work: () => Promise<T>): Promise<T> {
+  try {
+    return await work()
+  } catch (error) {
+    const known =
+      error instanceof UnknownOutcome ||
+      ['action_failed', 'invalid_params'].includes((error as { code?: string }).code ?? '')
+    throw known ? error : new ChangedAnswer()
+  }
+}
+
 /** Null when a chat cannot be started this way and nothing was begun. */
 async function ask(args: string[]): Promise<NonNullable<Reply['result']> | null> {
   const command = [...args, '--surface', 'chat', '--json']
@@ -184,13 +196,18 @@ function plain(value: string): string {
   return value
 }
 
-export async function createWithChat(input: {
+type NewChat = {
   projectId: string
   name: string
   agent: string
   prompt: string
   baseBranch?: string
-}): Promise<(Started & { workspaceId: string | null; path: string }) | null> {
+}
+export const createWithChat = (input: NewChat) => orChanged(() => create(input))
+
+async function create(
+  input: NewChat
+): Promise<(Started & { workspaceId: string | null; path: string }) | null> {
   const result = await ask([
     'worktree', 'create', '--no-parent',
     '--repo', `id:${input.projectId}`,
@@ -211,16 +228,13 @@ export async function createWithChat(input: {
   return { ...startedBy(result.launch), workspaceId: key ? `identity:${key}` : null, path }
 }
 
-export async function launchChat(
-  workspaceId: string,
-  agent: string,
-  prompt: string
-): Promise<Started | null> {
-  const result = await ask([
-    'agent', 'launch', '--worktree', workspaceId, '--agent', plain(agent), '--prompt', prompt
-  ])
-  return result ? startedBy(result.outcome ? result : result.launch) : null
-}
+export const launchChat = (workspaceId: string, agent: string, prompt: string) =>
+  orChanged(async () => {
+    const result = await ask([
+      'agent', 'launch', '--worktree', workspaceId, '--agent', plain(agent), '--prompt', prompt
+    ])
+    return result && startedBy(result.outcome ? result : result.launch)
+  })
 
 const LOOK_EVERY_MS = 1_500
 /** Looks at a silent chat before it is woken, and in all. */
@@ -251,7 +265,8 @@ export async function installedAgents(): Promise<AgentChoice[]> {
   )
 }
 
-/** The pull or merge request linked to a workspace in Orca, if any. */
+/** The pull or merge request linked to a workspace in Orca, if any. Without the part after its path,
+ *  which can hold a key and which nobody would look at before posting it. */
 export async function linkedReview(workspaceId: string): Promise<string | null> {
   const found = await result<{ references?: { type?: string; url?: string }[] }>(
     ['reference', 'list', '--worktree', workspaceId],
@@ -259,7 +274,7 @@ export async function linkedReview(workspaceId: string): Promise<string | null> 
   )
   const items = Array.isArray(found?.references) ? found.references : []
   const url = items.find((item) => item?.type === 'pr' || item?.type === 'mr')?.url
-  return typeof url === 'string' ? shareable(url) : null
+  return (typeof url === 'string' && shareable(url)?.replace(/[?#].*$/, '')) || null
 }
 
 /**

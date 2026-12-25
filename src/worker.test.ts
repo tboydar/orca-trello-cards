@@ -320,7 +320,7 @@ function startHost(agentFails = () => false, truncated = false) {
     }
   })
 }
-const startInput = { cardId: ids.card, projectId: 'p1', hostId: 'local', agent: 'claude', baseBranch: 'dev', surface: 'terminal' as const, comment: false }
+const startInput = { cardId: ids.card, workspaceId: null, projectId: 'p1', hostId: 'local', agent: 'claude', baseBranch: 'dev', surface: 'terminal' as const, comment: false }
 
 test('starts one workspace per card and reuses it', async () => {
   fakeTrello({ [`GET /cards/${ids.card}`]: { body: rawCard } })
@@ -348,9 +348,15 @@ test('an agent that fails to start is retried in the same workspace', async () =
   await assert.rejects(worker.request('card.start', { ...startInput, prompt }), /did not start/)
   const now = await worker.request('card.get', { cardId: ids.card })
   assert.deepEqual([now.workspaceId, now.agentPending], ['w1', true])
-  await assert.rejects(worker.request('card.start', { ...startInput, prompt }), /did not start.*\n.*no such agent/)
+  const again = { ...startInput, workspaceId: 'w1', projectId: '', prompt }
+  await assert.rejects(worker.request('card.start', again), /did not start.*\n.*no such agent/)
   broken = false
-  await worker.request('card.start', { ...startInput, projectId: '', prompt })
+  // Someone who does not see that workspace chose a project of their own.
+  for (const workspaceId of [null, 'w0']) {
+    await assert.rejects(worker.request('card.start', { ...startInput, workspaceId, prompt }), /another workspace/)
+  }
+  assert.equal(host.callsOf('agent.launch').length, 1)
+  await worker.request('card.start', again)
   assert.equal(host.callsOf('workspace.create').length, 1)
   const after = await worker.request('card.get', { cardId: ids.card })
   assert.deepEqual([after.workspaceId, after.agentPending], ['w1', false])
@@ -428,7 +434,9 @@ test('reports the work with its branch and link, then moves the card', async () 
   for (const [answer, says] of [
     [{ status: 404, body: '' }, /could not find/],
     [{ status: 502, body: '' }, /Refresh to see if the card was moved/],
-    [{ body: 'no json' }, /Refresh to see if the card was moved/]
+    [{ body: 'no json' }, /Refresh to see if the card was moved/],
+    [{ body: 'null' }, /Refresh to see if the card was moved/],
+    [{ body: { idList: ids.doing } }, /Refresh to see if the card was moved/]
   ] as const) {
     seen = fakeTrello({ ...answers, [`PUT /cards/${ids.card}`]: answer })
     const { move, notMoved } = await worker.request('card.report', { ...report, link: '' })
@@ -443,6 +451,10 @@ test('reports the work with its branch and link, then moves the card', async () 
   }
   await assert.rejects(worker.request('card.report', { ...report, workspaceId: 'w0' }), /another workspace/)
   assert.deepEqual(seen, [])
+  // Already in that list, as after a try whose answer was lost: the comment is added, the card stays put.
+  seen = fakeTrello({ ...answers, [`GET /cards/${ids.card}`]: { body: { idList: ids.doing, pos: 9 } } })
+  assert.deepEqual(await worker.request('card.report', report), { move: null, notMoved: null })
+  assert.deepEqual(seen.map(({ init }) => init.method), ['POST', 'GET'])
   // A comment that may be there is not a plain failure.
   for (const answer of [{ status: 503, body: '' }, { body: '' }]) {
     fakeTrello({ ...answers, [`POST /cards/${ids.card}/actions/comments`]: answer })
@@ -453,8 +465,8 @@ test('reports the work with its branch and link, then moves the card', async () 
 
 test('offers no pull request link that holds a password', async () => {
   fakeTrello({ [`GET /cards/${ids.card}`]: { body: rawCard } })
-  cli.run = async () =>
-    JSON.stringify({ ok: true, result: { references: [{ type: 'pr', url: 'https://me:secret@example.com/pull/7' }] } })
+  let url = 'https://me:secret@example.com/pull/7'
+  cli.run = async () => JSON.stringify({ ok: true, result: { references: [{ type: 'pr', url }] } })
   const row = { id: 'w1', kind: 'worktree', name: 'x', path: '/x', branch: 'x', hostId: 'local' }
   const host = mockHost({
     ...signedIn(),
@@ -463,6 +475,8 @@ test('offers no pull request link that holds a password', async () => {
   })
   const worker = await mountWorker(main, { host })
   assert.equal((await worker.request('card.get', { cardId: ids.card })).review, null)
+  url = 'https://example.com/pull/7?access_token=secret#key=secret'
+  assert.equal((await worker.request('card.get', { cardId: ids.card })).review, 'https://example.com/pull/7')
   await worker.deactivate()
 })
 
@@ -483,7 +497,27 @@ test('comments as the account that asked, or not at all', async () => {
   }
   const started = await worker.request('card.start', { ...startInput, prompt, comment: true })
   assert.deepEqual([started.workspaceId, started.commented], ['w1', false])
+  // The same while a report looks up the branch.
+  let connecting: Promise<unknown> | undefined
+  host.respond('workspace.list', async () => {
+    connecting ??= worker.request('session.connect', { token })
+    await new Promise((done) => setTimeout(done, 20))
+    return { workspaces: [], truncated: true }
+  })
+  const report = { cardId: ids.card, workspaceId: 'w1', link: '', listId: null }
+  await assert.rejects(worker.request('card.report', report), /Another Trello account/)
+  await connecting
   assert.ok(seen.every(({ init }) => init.method === 'GET'))
+  await worker.deactivate()
+})
+
+test('says when the agent gets only a part of the card', async () => {
+  const worker = await mountWorker(main, { host: mockHost(signedIn()) })
+  for (const [length, cut] of [[7000, false], [9000, true]] as const) {
+    fakeTrello({ [`GET /cards/${ids.card}`]: { body: { ...rawCard, desc: 'x'.repeat(length) } } })
+    const card = await worker.request('card.get', { cardId: ids.card })
+    assert.deepEqual([card.promptCut, card.prompt.includes('[Cut here.')], [cut, cut])
+  }
   await worker.deactivate()
 })
 
@@ -492,31 +526,33 @@ test('storage that fails neither blocks the next start nor offers a second agent
   const link = `workspace.${ids.card}`
   const pending = `pending.${ids.card}`
   const ready = { id: 'w', hostId: 'local' }
-  for (const [before, fails, says, made, launched, after] of [
+  for (const [before, fails, says, made, launched, after, times] of [
     // Nothing was made yet, and the workspace's name is free again.
-    [{}, `set ${pending}`, /disk full/, 0, 0, [null, false]],
+    [{}, `set ${pending}`, /disk full/, 0, 0, [null, false], 1],
     // The agent runs, so the card counts as started.
-    [{}, `set ${link}`, /could not confirm/, 1, 0, ['w1', false]],
+    [{}, `set ${link}`, /could not confirm/, 1, 0, ['w1', false], 1],
     // Refused before the launch, so trying again is safe.
-    [{ [link]: ready, [pending]: true }, `delete ${pending}`, /disk full/, 0, 0, ['w', true]]
+    [{ [link]: ready, [pending]: true }, `delete ${pending}`, /disk full/, 0, 0, ['w', true], 3]
   ] as const) {
     const data = new Map<string, unknown>([
       ['trello.session', signedIn().secrets['trello.session']],
       ...Object.entries(before)
     ])
-    let broken = true
+    let left: number = times
     const host = startHost()
     const results = kept('storage', data, (what) => {
-      if (broken && what === fails) {
-        broken = false
+      if (what === fails && left > 0) {
+        left -= 1
         throw hostError('action_failed', 'disk full')
       }
     })
     Object.entries(results).forEach(([method, answer]) => host.respond(method, answer))
     const worker = await mountWorker(main, { host })
     const { prompt } = await worker.request('card.get', { cardId: ids.card })
-    const input = { ...startInput, prompt }
-    await assert.rejects(worker.request('card.start', input), says)
+    const input = { ...startInput, workspaceId: after[0] === 'w' ? 'w' : null, prompt }
+    for (let n = 0; n < times; n += 1) {
+      await assert.rejects(worker.request('card.start', input), says)
+    }
     assert.equal(host.callsOf('workspace.create').length, made, fails)
     assert.equal(host.callsOf('agent.launch').length, launched, fails)
     const now = await worker.request('card.get', { cardId: ids.card })
@@ -536,6 +572,30 @@ test('unlinks only the workspace the person saw', async () => {
   assert.deepEqual(host.data().storage[`workspace.${ids.card}`], link)
   await worker.request('card.unlink', { cardId: ids.card, workspaceId: 'w2' })
   assert.deepEqual(host.data().storage, {})
+  // A panel that still shows it can neither unlink nor report on it.
+  const stale = { cardId: ids.card, workspaceId: 'w2' }
+  await assert.rejects(worker.request('card.unlink', stale), /or none/)
+  await assert.rejects(worker.request('card.report', { ...stale, link: '', listId: null }), /or none/)
+  await worker.deactivate()
+})
+
+test('no start reads a link that is being deleted', async () => {
+  fakeTrello({ [`GET /cards/${ids.card}`]: { body: rawCard } })
+  const data = new Map<string, unknown>([
+    [`workspace.${ids.card}`, { id: 'w', hostId: 'local' }],
+    [`pending.${ids.card}`, true]
+  ])
+  const host = startHost()
+  const slow = (what: string) => what.startsWith('delete') && new Promise((done) => setTimeout(done, 10))
+  Object.entries(kept('storage', data, slow)).forEach(([method, answer]) => host.respond(method, answer))
+  const worker = await mountWorker(main, { host })
+  const { prompt } = await worker.request('card.get', { cardId: ids.card })
+  const [unlinked, started] = await Promise.allSettled([
+    worker.request('card.unlink', { cardId: ids.card, workspaceId: 'w' }),
+    worker.request('card.start', { ...startInput, workspaceId: 'w', prompt })
+  ])
+  assert.deepEqual([unlinked.status, started.status], ['fulfilled', 'rejected'])
+  assert.equal(host.callsOf('agent.launch').length, 0)
   await worker.deactivate()
 })
 
@@ -674,6 +734,7 @@ test('takes only an answer that names the launch for a started chat, and never s
     [false, ok(identity)],
     [false, ok({ ...identity, launch: { outcome: { kind: 'window' } } })],
     [true, ok(false)],
+    [false, ok({ ...identity, launch: { worktreeId: 5, outcome: { kind: 'structured' } } })],
     [true, JSON.stringify({ ok: true })],
     [true, ok({ outcome: {} })]
   ] as const) {
@@ -696,7 +757,7 @@ test('takes only an answer that names the launch for a started chat, and never s
     Object.entries(results).forEach(([method, answer]) => host.respond(method, answer))
     const worker = await mountWorker(main, { host })
     const { prompt } = await worker.request('card.get', { cardId: ids.card })
-    const input = { ...startInput, prompt, surface: 'chat' as const }
+    const input = { ...startInput, workspaceId: linked ? 'w9' : null, prompt, surface: 'chat' as const }
     await assert.rejects(worker.request('card.start', input), /does not know/)
     const now = await worker.request('card.get', { cardId: ids.card })
     assert.equal(now.agentPending, false, `${linked} ${out}`)
@@ -827,7 +888,8 @@ test('wakes a chat Orca saved but never started, once, and never starts another'
     ['starting', 'starting', 0, false],
     ['stuck', 'stuck', 1, false],
     ['other card', 'other card', 0, false],
-    ['two', 'two', 0, false]
+    ['two', 'two', 0, false],
+    ['odd', 'odd', 0, false]
   ] as const) {
     const host = startHost()
     const worker = await mountWorker(main, { host })
@@ -852,7 +914,7 @@ test('wakes a chat Orca saved but never started, once, and never starts another'
       if (what === 'agent read') {
         const user = { kind: 'message', role: 'user', text: now === 'other card' ? 'Something else' : prompt }
         return reply({
-          entries: now === 'answers' ? [user, { kind: 'message', role: 'assistant', text: 'On it.' }] : [user],
+          entries: now === 'answers' ? [user, { kind: 'message', role: 'assistant', text: 'On it.' }] : now === 'odd' ? [user, null] : [user],
           ...(now === 'starting' ? { state: 'working' } : {})
         })
       }
@@ -886,7 +948,7 @@ test('a retry on another host stays in a terminal', async () => {
   })
   const worker = await mountWorker(main, { host })
   const { prompt } = await worker.request('card.get', { cardId: ids.card })
-  const again = { ...startInput, projectId: '', hostId: null, prompt, surface: 'chat' as const }
+  const again = { ...startInput, workspaceId: 'w9', projectId: '', hostId: null, prompt, surface: 'chat' as const }
   assert.equal((await worker.request('card.start', again)).surface, 'terminal')
   await worker.deactivate()
 })
@@ -900,7 +962,7 @@ test('a pending workspace that is gone never sends the card to another project',
   })
   const worker = await mountWorker(main, { host })
   const { prompt } = await worker.request('card.get', { cardId: ids.card })
-  await assert.rejects(worker.request('card.start', { ...startInput, projectId: '', prompt }), /workspace is gone/)
+  await assert.rejects(worker.request('card.start', { ...startInput, workspaceId: 'gone', projectId: '', prompt }), /workspace is gone/)
   assert.deepEqual(host.data().storage, {})
   await worker.deactivate()
 })

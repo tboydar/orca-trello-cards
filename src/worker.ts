@@ -7,7 +7,7 @@ import {
   wakeChat, type Started
 } from './chat'
 import { doneComment, startedComment } from './comment'
-import { cardPrompt, workspaceName } from './prompt'
+import { cardPrompt, promptIsCut, workspaceName } from './prompt'
 import { fail, requireId, requireToken, shareable, TOKEN_DAYS, trello } from './trello'
 
 /** Token and member in one record, so they always belong together. */
@@ -87,9 +87,13 @@ export default function activate(orca: OrcaWorkerApi): void {
     return now
   }
 
-  /** Asks Trello as the connected member, and forgets a token Trello no longer accepts. */
-  async function asMember<T>(work: (now: Session) => Promise<T>): Promise<T> {
+  /** Asks Trello as the connected member, and forgets a token Trello no longer accepts. With `asked`,
+   *  only while that same member is connected: what comes before can take minutes. */
+  async function asMember<T>(work: (now: Session) => Promise<T>, asked?: Session): Promise<T> {
     const now = await session()
+    if (asked && asked.token !== now.token) {
+      throw fail('cancelled', 'Another Trello account was connected meanwhile.')
+    }
     try {
       return await work(now)
     } catch (error) {
@@ -173,6 +177,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     return {
       ...card,
       prompt: cardPrompt(card),
+      promptCut: promptIsCut(card),
       workspaceId: linked,
       agentPending,
       review: linked && !agentPending ? await linkedReview(linked) : null
@@ -189,10 +194,14 @@ export default function activate(orca: OrcaWorkerApi): void {
       throw error
     }
 
-  async function move(token: string, cardId: string, listId: string): Promise<Move> {
+  async function move(token: string, cardId: string, listId: string): Promise<Move | null> {
     const from = await trello.place(token, cardId)
+    if (from.listId === listId) {
+      // Someone was first, or an earlier try worked. Its place in the list is no longer ours to set.
+      return null
+    }
     const to = await trello.move(token, cardId, listId, 'bottom').catch(
-      orThere(token, cardId, (now) => now.listId === listId && from.listId !== listId)
+      orThere(token, cardId, (now) => now.listId === listId)
     )
     return { cardId, from, to }
   }
@@ -271,13 +280,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       const [found, branch] = await Promise.all([installedAgents(), branchOf(started.workspaceId)])
       const name = agentChoices(found, false).find((agent) => agent.id === input.agent)?.name
       const text = startedComment(name ?? input.agent, branch, at)
-      await asMember(async ({ token }) => {
-        // A start can take minutes. Nobody speaks for the account that asked but that account.
-        if (token !== asked.token) {
-          throw fail('cancelled', 'Another Trello account was connected meanwhile.')
-        }
-        await trello.comment(token, input.cardId, text)
-      })
+      await asMember(({ token }) => trello.comment(token, input.cardId, text), asked)
       return { ...started, commented: true }
     } catch (error) {
       orca.log(`The start was not noted on the card: ${(error as Error).message}`)
@@ -293,10 +296,9 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (typed && (!link || link.length > 2000)) {
       throw fail('invalid_params', 'That is not a web address without a password in it.')
     }
+    const asked = await session()
+    await requireSame(cardId, input.workspaceId)
     const workspaceId = await linkedWorkspace(cardId)
-    if (workspaceId && workspaceId !== input.workspaceId) {
-      throw otherWorkspace()
-    }
     const text = doneComment(workspaceId && (await branchOf(workspaceId)), link)
     return asMember(async ({ token }) => {
       await trello.comment(token, cardId, text)
@@ -308,11 +310,19 @@ export default function activate(orca: OrcaWorkerApi): void {
         (done) => ({ move: done, notMoved: null }),
         (error: Error) => ({ move: null, notMoved: error.message })
       )
-    })
+    }, asked)
   })
 
   const otherWorkspace = () =>
-    fail('conflict', 'This card has another workspace by now. Refresh to see it.')
+    fail('conflict', 'This card has another workspace by now, or none. Refresh to see it.')
+
+  /** Another panel can have unlinked the workspace a person sees, or started a new one. */
+  async function requireSame(cardId: string, seen: string | null): Promise<void> {
+    const link = (await orca.storage.get(linkKey(cardId))) as Link | undefined
+    if ((link?.id ?? null) !== seen) {
+      throw otherWorkspace()
+    }
+  }
 
   async function start(input: PluginRequestInput<'card.start'>, signal: AbortSignal) {
     const cardId = requireId(input?.cardId, 'card')
@@ -332,6 +342,10 @@ export default function activate(orca: OrcaWorkerApi): void {
       ])
       if (linked && !pending) {
         return { workspaceId: linked, existing: true, surface: null, promptSent: true }
+      }
+      if (linked && linked !== input.workspaceId) {
+        // Made for the project another panel chose, which is not what this person sees.
+        throw otherWorkspace()
       }
       const { card, token } = await asMember(async (now) => ({
         card: await trello.card(now.token, now.member.id, cardId),
@@ -360,27 +374,20 @@ export default function activate(orca: OrcaWorkerApi): void {
           return null
         }
         orca.log(`Orca lost track of the chat: ${error.message}`)
-        if (!(await wakeChat(workspaceId, prompt))) {
+        if (!(await wakeChat(workspaceId, prompt).catch(() => false))) {
           return null
         }
-        await orca.storage.delete(pendingKey(cardId))
         return { workspaceId, existing: false, surface: 'chat' as const, promptSent: true }
       }
       /** The agent runs by now, so failing to note that must not read as a failed start. */
-      const remember = async (workspaceId: string) => {
-        try {
-          await save(workspaceId)
-          await orca.storage.delete(pendingKey(cardId))
-        } catch (error) {
-          throw new UnknownOutcome(`${workspaceId}: ${(error as Error).message}`)
-        }
-      }
-      /** Settles what the card remembers after a failed start, and says what to do. */
+      const remember = (workspaceId: string) =>
+        save(workspaceId).catch((error: Error) => {
+          throw new UnknownOutcome(`${workspaceId}: ${error.message}`)
+        })
+      /** Says what to do after a failed start. A card counts as started unless it surely was not. */
       const notStarted = async (error: unknown) => {
         orca.log(`The agent did not start cleanly: ${(error as Error).message}`)
         if (error instanceof UnknownOutcome) {
-          // Offering another start could run the card twice, so the card counts as started.
-          await orca.storage.delete(pendingKey(cardId))
           return fail(
             'action_failed',
             error instanceof ChangedAnswer
@@ -388,7 +395,8 @@ export default function activate(orca: OrcaWorkerApi): void {
               : `Orca could not confirm that the agent started. Open the workspace to check.\n${error.message.slice(0, 300)}`
           )
         }
-        await orca.storage.set(pendingKey(cardId), true)
+        // The one place that offers another start in the same workspace.
+        await orca.storage.set(pendingKey(cardId), true).catch(() => undefined)
         return fail(
           'action_failed',
           `The workspace is ready, but the agent did not start.\n${(error as Error).message.slice(0, 300)}`
@@ -438,8 +446,9 @@ export default function activate(orca: OrcaWorkerApi): void {
         const { projects } = await orca.host.call('project.list')
         wantsChat = projects.filter((project) => project.id === input.projectId).length < 2
       }
-      // Written first, so storage that cannot save stops this before anything is created.
+      // Storage that cannot save stops this before anything is created.
       await orca.storage.set(pendingKey(cardId), true)
+      await orca.storage.delete(pendingKey(cardId))
       try {
         const baseBranch = input.baseBranch?.trim()
         const chat = wantsChat
@@ -484,7 +493,6 @@ export default function activate(orca: OrcaWorkerApi): void {
           added.find((workspace) => message.includes(workspace.id)) ??
           (alike.length === 1 ? alike[0] : undefined)
         if (!made) {
-          await orca.storage.delete(pendingKey(cardId))
           if (!now || now.truncated || error instanceof UnknownOutcome) {
             throw fail(
               'action_failed',
@@ -511,13 +519,16 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (starting.has(cardId)) {
       throw fail('conflict', 'An agent is being started on this card. Try again in a moment.')
     }
-    const link = (await orca.storage.get(linkKey(cardId))) as Link | undefined
-    if (link && link.id !== input.workspaceId) {
-      throw otherWorkspace()
+    // No start may read what is being deleted.
+    starting.add(cardId)
+    try {
+      await requireSame(cardId, input.workspaceId)
+      await orca.storage.delete(linkKey(cardId))
+      await orca.storage.delete(pendingKey(cardId))
+      return { ok: true as const }
+    } finally {
+      starting.delete(cardId)
     }
-    await orca.storage.delete(linkKey(cardId))
-    await orca.storage.delete(pendingKey(cardId))
-    return { ok: true as const }
   })
 
   orca.panels.handle('workspace.open', async (input) => {

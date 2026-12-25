@@ -39,6 +39,12 @@ export const STAY = 'stay'
 /** What a report says and does: a link to the work, and the list the card goes to. */
 export const reportLink = atom('')
 export const reportList = atom(STAY)
+/** The chosen list while the card can still go there. */
+export const reportTo = derived(() => {
+  const id = read(reportList)
+  const there = read(board)?.lists.some((list) => list.id === id) && read(card)?.listId !== id
+  return there ? id : STAY
+})
 export const newCard = atom({ listId: '', name: '', description: '' })
 export const search = atom('')
 export const onlyMine = atom('onlyMine', false, { persist: 'plugin' })
@@ -117,7 +123,19 @@ async function run(label: string, action: () => Promise<void>): Promise<boolean>
 
 async function fetchBoard(): Promise<void> {
   const id = read(boardId)
-  set(board, id ? await plugin.request('board.get', { boardId: id }) : null)
+  const found = id ? await plugin.request('board.get', { boardId: id }) : null
+  if (read(boardId) === id) {
+    set(board, found)
+  }
+}
+
+/** All to their end, even when one fails, so nothing arrives once the panel is free for something else. */
+async function together(...parts: Promise<void>[]): Promise<void> {
+  for (const part of await Promise.allSettled(parts)) {
+    if (part.status === 'rejected') {
+      throw part.reason
+    }
+  }
 }
 
 async function fetchBoards(): Promise<void> {
@@ -127,6 +145,7 @@ async function fetchBoards(): Promise<void> {
     // The old board is gone, so nothing of it may show under the next one's name.
     set(board, null)
     set(card, null)
+    set(lastMove, null)
     set(boardId, found[0]?.id ?? '')
   }
   await fetchBoard()
@@ -182,16 +201,9 @@ export const disconnect = () =>
 
 export const refresh = () =>
   run('Refreshing', async () => {
-    set(lastMove, null)
     await fetchBoards()
     if (read(card)) {
-      // Both to their end, so nothing arrives once the panel is free for something else.
-      const parts = await Promise.allSettled([reloadCard(), fetchChoices()])
-      for (const part of parts) {
-        if (part.status === 'rejected') {
-          throw part.reason
-        }
-      }
+      await together(reloadCard(), fetchChoices())
     }
   })
 
@@ -225,9 +237,11 @@ async function reloadCard(): Promise<void> {
     const now = read(card)
     if (now?.id === id) {
       set(card, fresh)
-      // What was typed stays, unless it was about another workspace.
-      if (now.workspaceId !== fresh.workspaceId || !read(reportLink)) {
+      if (now.workspaceId !== fresh.workspaceId) {
         newReport(fresh.review)
+      } else if (read(reportLink) === (now.review ?? '')) {
+        // Nobody changed what Orca suggested, so it follows Orca.
+        set(reportLink, fresh.review ?? '')
       }
     }
   }
@@ -248,7 +262,9 @@ export const chooseBoard = (id: string) =>
 
 export const openCard = (id: string) =>
   run('Loading card', async () => {
-    set(lastMove, null)
+    if (read(lastMove)?.cardId !== id) {
+      set(lastMove, null)
+    }
     const [detail] = await Promise.all([
       plugin.request('card.get', { cardId: id }),
       fetchChoices()
@@ -324,7 +340,7 @@ export const undoMove = () =>
       if ((failure as { code?: string }).code === 'conflict') {
         set(lastMove, null)
         // Shows where it is now, so nobody moves it on from where it is not.
-        await Promise.allSettled([reloadCard(), fetchBoard()])
+        await together(reloadCard(), fetchBoard()).catch(() => undefined)
       }
       throw failure
     }
@@ -353,6 +369,7 @@ export const startAgent = () =>
       {
         prompt: current.prompt,
         cardId: current.id,
+        workspaceId: current.workspaceId,
         ...target,
         agent: read(startWith),
         surface: read(surface),
@@ -392,16 +409,16 @@ export const report = () =>
     if (!current) {
       return
     }
+    const listId = read(reportTo) === STAY ? null : read(reportTo)
     const { move, notMoved } = await plugin.request(
       'card.report',
-      {
-        cardId: current.id,
-        workspaceId: current.workspaceId,
-        link: read(reportLink),
-        listId: read(reportList) === STAY ? null : read(reportList)
-      },
+      { cardId: current.id, workspaceId: current.workspaceId, link: read(reportLink), listId },
       TRELLO_WRITE
-    )
+    ).catch(async (failure) => {
+      // The comment may be there although the answer was lost, so it shows before anyone tries again.
+      await reloadCard().catch(() => undefined)
+      throw failure
+    })
     set(reportList, STAY)
     if (notMoved) {
       const [first, ...rest] = notMoved.split('\n')
@@ -410,12 +427,12 @@ export const report = () =>
     } else {
       tell('Comment added.')
     }
-    if (move) {
-      showIn(current.id, move.to.listId)
+    if (listId && !notMoved) {
+      showIn(current.id, listId)
       set(lastMove, move)
     }
     // Shows the new comment, and where the card is. The comment is on it even when this fails.
-    await Promise.all([reloadCard(), notMoved ? fetchBoard() : null]).catch(() => undefined)
+    await together(reloadCard(), ...(notMoved ? [fetchBoard()] : [])).catch(() => undefined)
   })
 
 export const openWorkspace = () =>

@@ -116,6 +116,8 @@ def main():
                     break
                 time.sleep(2)
             check("the agent answers in the chat", answered)
+            told = json.loads(out)["result"]["entries"][0].get("text") or ""
+            check("the chat begins with the card", told.strip() == worker("card.get", {"cardId": card})["prompt"].strip())
     print("card", card)
 
 try:

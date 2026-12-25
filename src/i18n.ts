@@ -145,8 +145,11 @@ const zh: Record<string, string> = {
   'The comment was added, but the card may not have moved.': '留言已新增，但卡片可能沒有移動。',
   'No answer from Trello. Refresh to see if the card was moved before you try again.':
     'Trello 沒有回應。請先重新整理，確認卡片有沒有移動，再決定是否重試。',
-  'This card has another workspace by now. Refresh to see it.':
-    '這張卡片已經換了工作區。請重新整理後再看。',
+  'This card has another workspace by now, or none. Refresh to see it.':
+    '這張卡片的工作區已經更換或解除連結。請重新整理後再看。',
+  'Another Trello account was connected meanwhile.': '這段期間已連接另一個 Trello 帳號。',
+  'This card is long, so the agent gets only its first part. See below where it is cut.':
+    '這張卡片很長，agent 只會拿到前面的部分。截斷的位置請看下方內容。',
   "No answer from Trello. Look at the card's comments before you try again.":
     'Trello 沒有回應。請先查看卡片的留言，再決定是否重試。',
   'Open in': '開啟方式',

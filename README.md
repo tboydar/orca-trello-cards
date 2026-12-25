@@ -25,8 +25,8 @@ The panel speaks English and Traditional Chinese.
 
 The token can read and change your boards (`read,write`): the panel reads boards and cards, moves cards, adds
 them, and comments when you ask it to. It ends after 30 days, the longest Trello offers short of never, so a
-leaked token stops working by itself. In its last week the panel reminds you to renew it: disconnect, then
-connect again.
+leaked token stops working by itself. In its last week, counted from the day you connect, the panel
+reminds you to renew it: disconnect, then connect again.
 
 It is stored encrypted through your system's key store and sent only to `api.trello.com`. **Disconnect** deletes
 it from this computer and asks Trello to revoke it. You can also revoke it yourself at any time: it is listed

@@ -170,7 +170,18 @@ function toCard(raw: RawCard, memberId: string): Card {
   }
 }
 
-export type CardText = Omit<CardDetail, 'workspaceId' | 'agentPending' | 'prompt' | 'review'>
+export type CardText = Omit<
+  CardDetail,
+  'workspaceId' | 'agentPending' | 'prompt' | 'promptCut' | 'review'
+>
+
+/** Undoing a move depends on both parts, so an answer without them is no answer. */
+function toPlace(raw: { idList?: unknown; pos?: unknown } | null): Place {
+  if (typeof raw?.idList !== 'string' || typeof raw.pos !== 'number') {
+    throw unsure(fail('action_failed', 'Trello answered with an error.'))
+  }
+  return { listId: raw.idList, pos: raw.pos }
+}
 
 /** How long a token lasts: the longest Trello offers short of `never`. */
 export const TOKEN_DAYS = 30
@@ -296,18 +307,11 @@ export const trello = {
     ).catch(
       lookFirst("No answer from Trello. Look at the card's comments before you try again.")
     ),
-  async place(token: string, cardId: string): Promise<Place> {
-    const raw = await call<{ idList: string; pos: number }>(
-      token,
-      'GET',
-      `/cards/${cardId}?fields=idList,pos`
-    )
-    return { listId: raw.idList, pos: raw.pos }
-  },
+  place: (token: string, cardId: string): Promise<Place> =>
+    call<object>(token, 'GET', `/cards/${cardId}?fields=idList,pos`).then(toPlace),
   /** Answers where the card is now. */
   move: (token: string, cardId: string, listId: string, pos: number | 'bottom'): Promise<Place> =>
-    call<{ idList: string; pos: number }>(token, 'PUT', `/cards/${cardId}`, { idList: listId, pos }).then(
-      (raw) => ({ listId: raw.idList, pos: raw.pos }),
+    call<object>(token, 'PUT', `/cards/${cardId}`, { idList: listId, pos }).then(toPlace).catch(
       lookFirst('No answer from Trello. Refresh to see if the card was moved before you try again.')
     )
 }

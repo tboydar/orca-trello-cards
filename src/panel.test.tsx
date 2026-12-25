@@ -70,7 +70,7 @@ test('moves a card and starts an agent', async () => {
   await shown.press({ type: 'Button', text: 'Start agent' })
   assert.deepEqual(sent, [
     { cardId: ids.card, listId: ids.doing },
-    { surface: 'chat', prompt: 'Work on this Trello card', cardId: ids.card, projectId: 'p1', hostId: 'local', agent: 'claude', baseBranch: 'dev', comment: false }
+    { surface: 'chat', prompt: 'Work on this Trello card', cardId: ids.card, workspaceId: null, projectId: 'p1', hostId: 'local', agent: 'claude', baseBranch: 'dev', comment: false }
   ])
   assert.ok(shown.find({ type: 'Button', text: 'Open workspace' }))
   assert.deepEqual(shown.errors, [])
@@ -154,6 +154,8 @@ test('a move stays undoable until another one is made', async () => {
   await shown.toggle({ type: 'Collapsible', label: 'Report the work to Trello' })
   await shown.press({ type: 'Button', text: 'Add comment' })
   assert.ok(shown.find({ type: 'Button', text: 'Undo move' }))
+  await shown.press({ type: 'IconButton', label: 'Refresh' })
+  assert.ok(shown.find({ type: 'Button', text: 'Undo move' }))
   fails = true
   await shown.select({ label: 'List' }, ids.doing)
   await shown.press({ type: 'Button', text: 'Undo move' })
@@ -184,10 +186,54 @@ test('a report whose move failed says so, and does not offer the same move again
   await shown.unmount()
 })
 
+test('a report whose answer was lost shows the comments, and offers only what still holds', async () => {
+  let review = 'https://github.com/a/b/pull/7'
+  let comments = detail.comments
+  let lists = view.lists
+  const host = mockHost({
+    requests: {
+      ...base,
+      'board.get': () => ({ ...view, lists }),
+      'card.get': () => ({ ...detail, workspaceId: 'w1', review, comments }),
+      'card.report': () => {
+        comments = [{ author: 'Sam Lee', at: Date.now(), text: 'ready for review' }, ...comments]
+        throw hostError('unavailable', "No answer from Trello. Look at the card's comments before you try again.")
+      }
+    }
+  })
+  const shown = await mount(panel, { host })
+  await shown.press({ type: 'ListItem', label: 'Fix login redirect' })
+  await shown.toggle({ type: 'Collapsible', label: 'Report the work to Trello' })
+  await shown.press({ type: 'Button', text: 'Add comment' })
+  assert.ok(shown.find({ type: 'Callout', text: /Look at the card's comments/ }))
+  assert.ok(shown.find({ type: 'Tab', label: `Comments ${comments.length}` }) ?? shown.find({ text: /ready for review/ }))
+
+  // Untouched, the link follows Orca. Emptied, it stays empty. A list that is gone is not chosen.
+  await shown.select({ label: 'Then move the card to' }, ids.doing)
+  review = 'https://github.com/a/b/pull/8'
+  lists = view.lists.filter((list) => list.id !== ids.doing)
+  await shown.press({ type: 'IconButton', label: 'Refresh' })
+  assert.equal(shown.valueOf({ label: 'Pull request link' }), review)
+  assert.equal(shown.find({ label: 'Then move the card to' })?.props.value, 'stay')
+  await shown.type({ label: 'Pull request link' }, '', { replace: true })
+  await shown.press({ type: 'IconButton', label: 'Refresh' })
+  assert.equal(shown.valueOf({ label: 'Pull request link' }), '')
+  await shown.unmount()
+})
+
+test('warns beside the start when the agent gets only a part of the card', async () => {
+  for (const promptCut of [true, false]) {
+    const shown = await mount(panel, { host: mockHost({ requests: { ...base, 'card.get': { ...detail, promptCut } } }) })
+    await shown.press({ type: 'ListItem', label: 'Fix login redirect' })
+    assert.equal(shown.find({ text: /agent gets only its first part/ }) !== null, promptCut)
+    await shown.unmount()
+  }
+})
+
 test('a report never carries the link of another workspace or card', async () => {
   const review = 'https://github.com/a/b/pull/7'
   let linked: string | null = 'w1'
-  let late = () => {}
+  let late: (() => void) | undefined
   let slow = false
   const host = mockHost({
     requests: {
@@ -229,6 +275,9 @@ test('a report never carries the link of another workspace or card', async () =>
   // One half of a refresh fails while the card is still on its way: the panel waits for both.
   slow = true
   const refreshing = shown.press({ type: 'IconButton', label: 'Refresh' })
+  while (!late) {
+    await new Promise((done) => setTimeout(done, 1))
+  }
   await new Promise((done) => setTimeout(done, 20))
   assert.equal(shown.find({ type: 'Button', text: 'Add comment' })?.props.disabled, true)
   late()

@@ -7,7 +7,7 @@ import { t } from './i18n'
 import type { CardDetail } from './protocol'
 import {
   agent, agents, baseBranch, board, busy, card, cardTab, closeCard, comment, keyOf, moreProjects, moveCard,
-  openWorkspace, projectKey, projects, report, reportLink, reportList, STAY, startAgent, startWith,
+  openWorkspace, projectKey, projects, report, reportLink, reportList, reportTo, STAY, startAgent, startWith,
   surface, unlinkWorkspace, untried
 } from './state'
 
@@ -76,6 +76,11 @@ function AgentFields() {
             : t('This Orca does not tell its version, so the agent will open in a terminal.')}
         </Text>
       ) : null}
+      {read(card)?.promptCut ? (
+        <Text tone="warning" size="xs">
+          {t('This card is long, so the agent gets only its first part. See below where it is cut.')}
+        </Text>
+      ) : null}
       <Collapsible title={t('What the agent gets')}>
         <CodeView label={t('What the agent gets')} code={read(card)?.prompt ?? ''} wrap maxHeight="sm" />
       </Collapsible>
@@ -137,7 +142,7 @@ function Report() {
         />
         <Select
           label={t('Then move the card to')}
-          value={read(reportList)}
+          value={read(reportTo)}
           disabled={working}
           options={[
             { value: STAY, label: t('Leave it where it is') },
