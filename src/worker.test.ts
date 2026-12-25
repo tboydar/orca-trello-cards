@@ -8,12 +8,17 @@ import * as main from './worker'
 type Seen = { url: string; init: RequestInit }
 const realFetch = deps.fetch
 const status = (appVersion: unknown = '1.4.320') => JSON.stringify({ ok: true, result: { runtime: { appVersion } } })
-/** Answers the commands that start or follow a chat; the version check before them passes. */
+/** Answers the commands that start or follow a chat. The version check passes, and no review is linked. */
 function runWith(answer: (args: string[]) => string | null | Promise<string | null>): void {
-  cli.run = async (args) => (args[0] === 'status' ? status() : answer(args))
+  cli.run = async (args) =>
+    args[0] === 'status' ? status() : args[0] === 'reference' ? null : answer(args)
 }
+/** As where there is no command to run, so no test reaches the Orca on this computer. */
+const noCommand = async () => null
+cli.run = noCommand
 afterEach(() => {
   deps.fetch = realFetch
+  cli.run = noCommand
 })
 
 /** Answers by path, and records every request. */
@@ -237,7 +242,7 @@ function startHost(agentFails = () => false, truncated = false) {
     ...signedIn(),
     results: {
       'workspace.create': () => {
-        workspaces.push({ id: 'w1', kind: 'worktree', name: 'x', path: '/x', branch: 'x', hostId: 'local' })
+        workspaces.push({ id: 'w1', kind: 'worktree', name: 'x', path: '/x', branch: 'refs/heads/me/x', hostId: 'local' })
         if (agentFails()) throw hostError('action_failed', 'Workspace w1 was created, but its agent failed.')
         return { workspaceId: 'w1', terminalId: 't1' }
       },
@@ -250,7 +255,7 @@ function startHost(agentFails = () => false, truncated = false) {
     }
   })
 }
-const startInput = { cardId: ids.card, projectId: 'p1', hostId: 'local', agent: 'claude', baseBranch: 'dev', surface: 'terminal' as const }
+const startInput = { cardId: ids.card, projectId: 'p1', hostId: 'local', agent: 'claude', baseBranch: 'dev', surface: 'terminal' as const, comment: false }
 
 test('starts one workspace per card and reuses it', async () => {
   fakeTrello({ [`GET /cards/${ids.card}`]: { body: rawCard } })
@@ -260,7 +265,7 @@ test('starts one workspace per card and reuses it', async () => {
   const input = { ...startInput, prompt }
   const results = await Promise.allSettled([worker.request('card.start', input), worker.request('card.start', input)])
   assert.deepEqual(results.map((result) => result.status).sort(), ['fulfilled', 'rejected'])
-  assert.deepEqual(await worker.request('card.start', input), { workspaceId: 'w1', existing: true, surface: null, promptSent: true })
+  assert.deepEqual(await worker.request('card.start', input), { workspaceId: 'w1', existing: true, surface: null, promptSent: true, commented: null })
   assert.match(prompt, /Broken/)
   assert.deepEqual(host.callsOf('workspace.create'), [
     { projectId: 'p1', hostId: 'local', baseBranch: 'dev', name: 'trello-12-fix-login-redirect', agent: 'claude', prompt }
@@ -284,6 +289,84 @@ test('an agent that fails to start is retried in the same workspace', async () =
   assert.equal(host.callsOf('workspace.create').length, 1)
   const after = await worker.request('card.get', { cardId: ids.card })
   assert.deepEqual([after.workspaceId, after.agentPending], ['w1', false])
+  await worker.deactivate()
+})
+
+test('notes a start on the card when asked, without anything about this computer', async () => {
+  const post = `POST /cards/${ids.card}/actions/comments`
+  const card = { [`GET /cards/${ids.card}`]: { body: rawCard } }
+  for (const [answer, commented] of [[{ body: {} }, true], [{ status: 500, body: '' }, false]] as const) {
+    const seen = fakeTrello({ ...card, [post]: answer })
+    const host = startHost()
+    const worker = await mountWorker(main, { host })
+    const { prompt } = await worker.request('card.get', { cardId: ids.card })
+    const input = { ...startInput, prompt, comment: true }
+    const started = await worker.request('card.start', input)
+    assert.deepEqual([started.workspaceId, started.commented], ['w1', commented])
+    const posts = () => seen.filter(({ init }) => init.method === 'POST')
+    assert.equal(posts().length, 1)
+    const text = new URL(posts()[0]!.url).searchParams.get('text')!
+    assert.match(
+      text,
+      /^🤖 \*\*Trello Cards for Orca\*\*: an agent started on this card\.\n\n- Agent: Claude\n- Branch: `me\/x`\n- Started: \d{4}-\d\d-\d\d \d\d:\d\d UTC$/
+    )
+    // A card that already has its agent gets no second comment.
+    assert.equal((await worker.request('card.start', input)).commented, null)
+    assert.equal(posts().length, 1)
+    const now = await worker.request('card.get', { cardId: ids.card })
+    assert.deepEqual([now.workspaceId, now.agentPending], ['w1', false])
+    await worker.deactivate()
+  }
+})
+
+test('a start that failed is not noted on the card', async () => {
+  const seen = fakeTrello({ [`GET /cards/${ids.card}`]: { body: rawCard } })
+  const worker = await mountWorker(main, { host: startHost(() => true) })
+  const { prompt } = await worker.request('card.get', { cardId: ids.card })
+  await assert.rejects(worker.request('card.start', { ...startInput, prompt, comment: true }), /did not start/)
+  assert.ok(seen.every(({ init }) => init.method === 'GET'))
+  await worker.deactivate()
+})
+
+test('reports the work with its branch and link, then moves the card', async () => {
+  const link = 'https://github.com/a/b/pull/7'
+  cli.run = async (args) => {
+    assert.deepEqual(args, ['reference', 'list', '--worktree', 'w1', '--json'])
+    const references = [{ type: 'issue', url: 'https://github.com/a/b/issues/1' }, { type: 'pr', url: link }]
+    return JSON.stringify({ ok: true, result: { references } })
+  }
+  const answers = {
+    [`GET /cards/${ids.card}`]: { body: { ...rawCard, pos: 5 } },
+    [`POST /cards/${ids.card}/actions/comments`]: { body: {} }
+  }
+  let seen = fakeTrello({ ...answers, [`PUT /cards/${ids.card}`]: { body: {} } })
+  const row = { id: 'w1', kind: 'worktree', name: 'x', path: '/Users/me/x', branch: 'refs/heads/me/x', hostId: 'local' }
+  const host = mockHost({
+    ...signedIn(),
+    storage: { [`workspace.${ids.card}`]: { id: 'w1', hostId: 'local' } },
+    results: { 'workspace.list': { workspaces: [row], truncated: false } }
+  })
+  const worker = await mountWorker(main, { host })
+  assert.equal((await worker.request('card.get', { cardId: ids.card })).review, link)
+  assert.deepEqual(await worker.request('card.report', { cardId: ids.card, link: ` ${link} `, listId: ids.doing }), {
+    move: { cardId: ids.card, from: { listId: ids.todo, pos: 5 }, to: ids.doing }
+  })
+  const text = () => new URL(seen.find(({ init }) => init.method === 'POST')!.url).searchParams.get('text')
+  assert.equal(
+    text(),
+    `🤖 **Trello Cards for Orca**: the work on this card is ready for review.\n\n- Branch: \`me/x\`\n- Pull request: ${link}`
+  )
+
+  // The move fails after the comment, and the person learns both.
+  seen = fakeTrello(answers)
+  await assert.rejects(
+    worker.request('card.report', { cardId: ids.card, link: '', listId: ids.doing }),
+    /comment was added, but the card was not moved/
+  )
+  assert.ok(!text()!.includes('Pull request'))
+  seen = fakeTrello(answers)
+  await assert.rejects(worker.request('card.report', { cardId: ids.card, link: 'file:///etc', listId: null }), /web address/)
+  assert.deepEqual(seen, [])
   await worker.deactivate()
 })
 
@@ -318,7 +401,7 @@ test('opens a chat through the orca command, with the card text as one argument'
   const { prompt } = await worker.request('card.get', { cardId: ids.card })
   const chat = { ...startInput, prompt, surface: 'chat' as const }
   assert.deepEqual(await worker.request('card.start', chat), {
-    workspaceId: 'identity:wt2:local:n1', existing: false, surface: 'chat', promptSent: true
+    workspaceId: 'identity:wt2:local:n1', existing: false, surface: 'chat', promptSent: true, commented: null
   })
   assert.equal(calls.length, 1)
   assert.equal(calls[0]![calls[0]!.indexOf('--prompt') + 1], prompt)
@@ -341,7 +424,7 @@ test('keeps a running agent when Orca cannot read its workspace back, and says i
   const worker = await mountWorker(main, { host })
   const { prompt } = await worker.request('card.get', { cardId: ids.card })
   assert.deepEqual(await worker.request('card.start', { ...startInput, prompt, surface: 'chat' }), {
-    workspaceId: 'w9', existing: false, surface: 'chat', promptSent: false
+    workspaceId: 'w9', existing: false, surface: 'chat', promptSent: false, commented: null
   })
   const now = await worker.request('card.get', { cardId: ids.card })
   assert.deepEqual([now.workspaceId, now.agentPending], ['w9', false])
@@ -425,7 +508,8 @@ test('opens a terminal, and tries no chat, on an Orca chats were not tried on', 
     ['not json', ''],
     ['', '']
   ] as const) {
-    cli.run = async (args) => (args[0] === 'status' ? out : args[1] === 'installed' ? null : assert.fail('no chat'))
+    cli.run = async (args) =>
+      args[0] === 'status' ? out : ['installed', 'list'].includes(args[1]!) ? null : assert.fail('no chat')
     const host = startHost()
     const worker = await mountWorker(main, { host })
     assert.equal((await worker.request('agents.installed')).untried, untried)
@@ -569,7 +653,7 @@ test('wakes a chat Orca saved but never started, once, and never starts another'
     })
     const started = worker.request('card.start', { ...startInput, prompt, surface: 'chat' })
     if (fine) {
-      assert.deepEqual(await started, { workspaceId: 'w9', existing: false, surface: 'chat', promptSent: true })
+      assert.deepEqual(await started, { workspaceId: 'w9', existing: false, surface: 'chat', promptSent: true, commented: null })
     } else {
       await assert.rejects(started, /could not confirm/)
     }
@@ -584,7 +668,7 @@ test('wakes a chat Orca saved but never started, once, and never starts another'
 
 test('a retry on another host stays in a terminal', async () => {
   fakeTrello({ [`GET /cards/${ids.card}`]: { body: rawCard } })
-  cli.run = async () => assert.fail('no chat on another host')
+  runWith(() => assert.fail('no chat on another host'))
   const host = mockHost({
     ...signedIn(),
     storage: { [`workspace.${ids.card}`]: { id: 'w9', hostId: 'ssh:box' }, [`pending.${ids.card}`]: true },

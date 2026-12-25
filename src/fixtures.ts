@@ -34,7 +34,8 @@ export const detail: CardDetail = {
   truncated: false,
   agentPending: false,
   prompt: 'Work on this Trello card',
-  workspaceId: null
+  workspaceId: null,
+  review: null
 }
 export const agents: AgentChoice[] = [
   { id: 'claude', name: 'Claude', preferred: false },
@@ -90,5 +91,6 @@ export const showcaseCard: CardDetail = {
   truncated: false,
   agentPending: false,
   prompt: 'Work on this Trello card',
-  workspaceId: null
+  workspaceId: null,
+  review: null
 }

@@ -1,11 +1,14 @@
+import type { PluginRequestInput } from 'orca'
 import type { OrcaWorkerApi } from 'orca/worker'
-import './protocol'
+import { agentChoices } from './agents'
+import type { Move } from './protocol'
 import {
-  ChangedAnswer, createWithChat, installedAgents, launchChat, UnknownOutcome, untriedOrca, wakeChat,
-  type Started
+  ChangedAnswer, createWithChat, installedAgents, launchChat, linkedReview, UnknownOutcome, untriedOrca,
+  wakeChat, type Started
 } from './chat'
+import { doneComment, startedComment } from './comment'
 import { cardPrompt, workspaceName } from './prompt'
-import { fail, requireId, requireToken, trello } from './trello'
+import { fail, isWebLink, requireId, requireToken, trello } from './trello'
 
 /** Token and member in one record, so they always belong together. */
 const SESSION = 'trello.session'
@@ -163,23 +166,26 @@ export default function activate(orca: OrcaWorkerApi): void {
       linkedWorkspace(cardId),
       orca.storage.get(pendingKey(cardId))
     ])
+    const agentPending = linked !== null && pending === true
     return {
       ...card,
       prompt: cardPrompt(card),
       workspaceId: linked,
-      agentPending: linked !== null && pending === true
+      agentPending,
+      review: linked && !agentPending ? await linkedReview(linked) : null
     }
   })
 
-  orca.panels.handle('card.move', async (input) => {
-    const cardId = requireId(input?.cardId, 'card')
-    const listId = requireId(input?.listId, 'list')
-    return asMember(async ({ token }) => {
+  const move = (cardId: string, listId: string): Promise<Move> =>
+    asMember(async ({ token }) => {
       const from = await trello.place(token, cardId)
       await trello.move(token, cardId, listId, 'bottom')
       return { cardId, from, to: listId }
     })
-  })
+
+  orca.panels.handle('card.move', async (input) =>
+    move(requireId(input?.cardId, 'card'), requireId(input?.listId, 'list'))
+  )
 
   orca.panels.handle('card.moveBack', async (input) => {
     const cardId = requireId(input?.cardId, 'card')
@@ -225,7 +231,55 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { agents, untried }
   })
 
+  async function branchOf(workspaceId: string): Promise<string | null> {
+    const { workspaces } = await orca.host.call('workspace.list')
+    const branch = workspaces.find((workspace) => workspace.id === workspaceId)?.branch
+    return branch?.replace(/^refs\/heads\//, '') || null
+  }
+
   orca.panels.handle('card.start', async (input, { signal }) => {
+    const started = await start(input, signal)
+    if (input.comment !== true || started.existing) {
+      return { ...started, commented: null }
+    }
+    // The agent runs by now, so whatever goes wrong here must not read as a failed start.
+    try {
+      const at = new Date()
+      const [found, branch] = await Promise.all([installedAgents(), branchOf(started.workspaceId)])
+      const name = agentChoices(found, false).find((agent) => agent.id === input.agent)?.name
+      const text = startedComment(name ?? input.agent, branch, at)
+      await asMember(({ token }) => trello.comment(token, input.cardId, text))
+      return { ...started, commented: true }
+    } catch (error) {
+      orca.log(`The start was not noted on the card: ${(error as Error).message}`)
+      return { ...started, commented: false }
+    }
+  })
+
+  orca.panels.handle('card.report', async (input) => {
+    const cardId = requireId(input?.cardId, 'card')
+    const listId = input.listId ? requireId(input.listId, 'list') : null
+    const link = input.link?.trim() ?? ''
+    if (link && (!isWebLink(link) || link.length > 2000)) {
+      throw fail('invalid_params', 'That is not a web address.')
+    }
+    const workspaceId = await linkedWorkspace(cardId)
+    const text = doneComment(workspaceId && (await branchOf(workspaceId)), link && new URL(link).href)
+    await asMember(({ token }) => trello.comment(token, cardId, text))
+    if (!listId) {
+      return { move: null }
+    }
+    try {
+      return { move: await move(cardId, listId) }
+    } catch (error) {
+      throw fail(
+        'action_failed',
+        `The comment was added, but the card was not moved.\n${(error as Error).message}`
+      )
+    }
+  })
+
+  async function start(input: PluginRequestInput<'card.start'>, signal: AbortSignal) {
     const cardId = requireId(input?.cardId, 'card')
     if (!input.agent) {
       throw fail('invalid_params', 'Choose an agent.')
@@ -235,9 +289,10 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
     starting.add(cardId)
     try {
-      const [linked, pending] = await Promise.all([
+      const [linked, pending, untried] = await Promise.all([
         linkedWorkspace(cardId),
-        orca.storage.get(pendingKey(cardId))
+        orca.storage.get(pendingKey(cardId)),
+        input.surface === 'chat' ? untriedOrca() : null
       ])
       if (linked && !pending) {
         return { workspaceId: linked, existing: true, surface: null, promptSent: true }
@@ -259,8 +314,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       // Orca runs chats on this computer only.
       const link = linked ? ((await orca.storage.get(linkKey(cardId))) as Link) : null
       const hostId = link?.hostId ?? input.hostId ?? 'local'
-      let wantsChat =
-        input.surface === 'chat' && hostId === 'local' && (await untriedOrca()) === null
+      let wantsChat = input.surface === 'chat' && hostId === 'local' && untried === null
       const save = async (id: string) => {
         await orca.storage.set(linkKey(cardId), { id, hostId } satisfies Link)
       }
@@ -405,7 +459,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     } finally {
       starting.delete(cardId)
     }
-  })
+  }
 
   orca.panels.handle('card.unlink', async (input) => {
     const cardId = requireId(input?.cardId, 'card')

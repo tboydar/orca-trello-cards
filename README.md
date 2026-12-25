@@ -7,6 +7,8 @@ An unofficial [Orca](https://orca.dev) plugin. Not affiliated with, or endorsed 
   open in your browser. Move it to the bottom of another list, and undo that if it was the wrong one.
 - Add a card.
 - Start a coding agent on a card, in its own workspace, from the branch you choose.
+- If you want, tell the board: a comment when an agent starts, and one with the pull request when the work is
+  ready.
 
 Needs Orca 1.4.276 or newer, on macOS, Windows or Linux. So far it has only been tried on macOS: it uses
 nothing specific to one system, but **Windows and Linux are untested**
@@ -21,9 +23,10 @@ The panel speaks English and Traditional Chinese.
 1. Open the panel and press **Open Trello**. Allow access and copy the token.
 2. Paste the token in the panel and press **Connect**.
 
-The token can read and change your boards (`read,write`): the panel reads boards and cards, moves cards and adds
-them. It ends after 30 days, the longest Trello offers short of never, so a leaked token stops working by
-itself. In its last week the panel reminds you to renew it: disconnect, then connect again.
+The token can read and change your boards (`read,write`): the panel reads boards and cards, moves cards, adds
+them, and comments when you ask it to. It ends after 30 days, the longest Trello offers short of never, so a
+leaked token stops working by itself. In its last week the panel reminds you to renew it: disconnect, then
+connect again.
 
 It is stored encrypted through your system's key store and sent only to `api.trello.com`. **Disconnect** deletes
 it from this computer and asks Trello to revoke it. You can also revoke it yourself at any time: it is listed
@@ -72,6 +75,27 @@ Like every Orca plugin with a worker, it runs Node.js code with your user accoun
 - **Closing the panel does not stop a start** that has begun. Stop the agent in its workspace.
 - **Orca can lose track of a chat it is opening.** The plugin then wakes that same chat with a short message
   and never starts a second agent. If it still cannot tell, it asks you to open the workspace and look.
+
+## Comments on the card
+
+The plugin writes on a card only when you ask, because everyone on the board sees it:
+
+- **When an agent starts**, if you tick the box above **Start agent**. It is off again for every card you open.
+- **When the work is ready**, if you open **Report the work to Trello** on a card with a workspace and press
+  **Add comment**. It can also move the card. The panel fills in the pull request if one is linked to the
+  workspace in Orca; otherwise paste it. Orca can tell that an agent stopped, not that the work is done, so
+  the plugin never does this by itself.
+
+Comments always look like this, and hold nothing else about your computer:
+
+```
+🤖 Trello Cards for Orca: an agent started on this card.
+- Agent: Claude
+- Branch: you/trello-12-fix-login-redirect
+- Started: 2026-12-25 08:03 UTC
+```
+
+If Trello does not take the first comment, the agent keeps running and the panel says so.
 
 ## What was tried
 

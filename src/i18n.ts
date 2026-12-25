@@ -127,6 +127,24 @@ const zh: Record<string, string> = {
     '無法得知 Orca 的版本，因此 agent 會在終端機啟動。',
   'Orca answered in a way this plugin does not know, perhaps since an update. The agent may be running: open the workspace to check, and use Terminal until the plugin is updated.':
     'Orca 的回應格式和這個外掛認得的不同，可能是 Orca 改版了。agent 也許已在執行：請先開啟工作區查看；外掛更新前，請改用終端機。',
+  'Comment on the card that an agent started': '在卡片留言：agent 已開始',
+  'Everyone on the board sees the agent, the branch and the time.':
+    '看板上所有人都會看到 agent 名稱、branch 和時間。',
+  'The comment may be missing. Look at the card in Trello.': '留言可能沒有加上，請到 Trello 查看卡片。',
+  'Report the work to Trello': '把結果回報到 Trello',
+  'Adds a comment that everyone on the board sees: the branch, and this link if you give one.':
+    '新增一則看板上所有人都看得到的留言，內容是 branch，以及你填的連結。',
+  'Pull request link': 'Pull request 連結',
+  Optional: '選填',
+  'Then move the card to': '接著把卡片移到',
+  'Leave it where it is': '留在原本的列表',
+  'Add comment': '新增留言',
+  Commenting: '留言中',
+  'Comment added.': '留言已新增。',
+  'That is not a web address.': '這不是有效的網址。',
+  'The comment was added, but the card was not moved.': '留言已新增，但卡片沒有移動。',
+  "No answer from Trello. Look at the card's comments before you try again.":
+    'Trello 沒有回應。請先查看卡片的留言，再決定是否重試。',
   'Open in': '開啟方式',
   Chat: '對話',
   Terminal: '終端機',

@@ -1,5 +1,5 @@
 import type { AgentChoice } from './protocol'
-import { fail } from './trello'
+import { fail, isWebLink } from './trello'
 
 /** Orca's plugin API always starts agents in a terminal; its command line can start a chat. */
 
@@ -238,6 +238,17 @@ export async function installedAgents(): Promise<AgentChoice[]> {
       ? [{ id, name: typeof name === 'string' && name ? name : id, preferred: preferred === true }]
       : []
   )
+}
+
+/** The pull or merge request linked to a workspace in Orca, if any. */
+export async function linkedReview(workspaceId: string): Promise<string | null> {
+  const found = await result<{ references?: { type?: string; url?: string }[] }>(
+    ['reference', 'list', '--worktree', workspaceId],
+    LOOKUP_MS
+  )
+  const items = Array.isArray(found?.references) ? found.references : []
+  const url = items.find((item) => item?.type === 'pr' || item?.type === 'mr')?.url
+  return typeof url === 'string' && isWebLink(url) ? url : null
 }
 
 /**

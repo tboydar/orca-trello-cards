@@ -35,6 +35,8 @@ export type CardDetail = Card & {
   prompt: string
   /** The workspace started from this card, while it still exists. */
   workspaceId: string | null
+  /** The pull or merge request Orca has linked to that workspace. */
+  review: string | null
 }
 /** `preferred` marks the default agent chosen in Orca's settings. */
 export type AgentChoice = { id: string; name: string; preferred: boolean }
@@ -69,7 +71,7 @@ declare module 'orca' {
      *  version when chats were not tried on it (empty when unknown): agents then open in a terminal. */
     'agents.installed': { output: { agents: AgentChoice[]; untried: string | null } }
     'card.start': {
-      input: { cardId: string; projectId: string; hostId: string | null; agent: string; baseBranch?: string; prompt: string; surface: 'chat' | 'terminal' }
+      input: { cardId: string; projectId: string; hostId: string | null; agent: string; baseBranch?: string; prompt: string; surface: 'chat' | 'terminal'; comment: boolean }
       /** `conflict` when the card changed after `prompt` was read. */
       /** `surface` is where the agent really started; null when it already had. */
       output: {
@@ -78,7 +80,14 @@ declare module 'orca' {
         surface: 'chat' | 'terminal' | null
         /** False when the agent runs but may not have got the card text. */
         promptSent: boolean
+        /** Whether the comment that was asked for is on the card; null when none was, or nothing started. */
+        commented: boolean | null
       }
+    }
+    /** Comments that the work is ready, with the branch and `link`, then moves the card to `listId`. */
+    'card.report': {
+      input: { cardId: string; link: string; listId: string | null }
+      output: { move: Move | null }
     }
     /** Forgets the card's workspace; the workspace itself stays. */
     'card.unlink': { input: { cardId: string }; output: { ok: true } }

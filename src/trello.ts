@@ -43,7 +43,7 @@ function fit<T>(items: T[], bytes: number): T[] {
   return end < 0 ? items : items.slice(0, end)
 }
 
-function isWebLink(url: string): boolean {
+export function isWebLink(url: string): boolean {
   try {
     return ['http:', 'https:'].includes(new URL(url).protocol)
   } catch {
@@ -152,7 +152,7 @@ function toCard(raw: RawCard, memberId: string): Card {
   }
 }
 
-export type CardText = Omit<CardDetail, 'workspaceId' | 'agentPending' | 'prompt'>
+export type CardText = Omit<CardDetail, 'workspaceId' | 'agentPending' | 'prompt' | 'review'>
 
 export const trello = {
   me: (token: string) =>
@@ -275,6 +275,17 @@ export const trello = {
       // Trello may have added it before the answer was lost.
       throw error.code === 'unavailable'
         ? fail('unavailable', 'No answer from Trello. Refresh to see if the card was added before you try again.')
+        : error
+    }),
+  comment: (token: string, cardId: string, text: string) =>
+    call<unknown>(
+      token,
+      'POST',
+      `/cards/${cardId}/actions/comments?${new URLSearchParams({ text })}`
+    ).catch((error: { code?: string }) => {
+      // Trello may have added it before the answer was lost.
+      throw error.code === 'unavailable'
+        ? fail('unavailable', "No answer from Trello. Look at the card's comments before you try again.")
         : error
     }),
   async place(token: string, cardId: string): Promise<Move['from']> {

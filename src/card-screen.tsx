@@ -1,14 +1,14 @@
 import {
-  Badge, Box, Button, CodeView, Collapsible, Heading, Input, List, ListItem, Markdown, Progress, read,
+  Badge, Box, Button, Checkbox, CodeView, Collapsible, Heading, Input, List, ListItem, Markdown, Progress, read,
   RelativeTime, Row, Select, set, shell, Stack, Tab, Tabs, Text
 } from 'orca'
 import { dueText, isLate } from './board-screen'
 import { t } from './i18n'
 import type { CardDetail } from './protocol'
 import {
-  agent, agents, baseBranch, board, busy, card, cardTab, closeCard, keyOf, moreProjects, moveCard,
-  openWorkspace, projectKey, projects, startAgent, startWith, surface, unlinkWorkspace,
-  untried
+  agent, agents, baseBranch, board, busy, card, cardTab, closeCard, comment, keyOf, moreProjects, moveCard,
+  openWorkspace, projectKey, projects, report, reportLink, reportList, STAY, startAgent, startWith,
+  surface, unlinkWorkspace, untried
 } from './state'
 
 function ProjectFields() {
@@ -79,6 +79,13 @@ function AgentFields() {
       <Collapsible title={t('What the agent gets')}>
         <CodeView label={t('What the agent gets')} code={read(card)?.prompt ?? ''} wrap maxHeight="sm" />
       </Collapsible>
+      <Checkbox
+        label={t('Comment on the card that an agent started')}
+        description={t('Everyone on the board sees the agent, the branch and the time.')}
+        checked={read(comment)}
+        disabled={working !== null}
+        onChange={(value) => set(comment, value)}
+      />
       <Button icon="play" disabled={working !== null} onPress={startAgent}>
         {t('Start agent')}
       </Button>
@@ -110,6 +117,42 @@ function OpenWorkspace() {
   )
 }
 
+/** Orca can tell when an agent stops, not whether the work is done, so the person says so. */
+function Report() {
+  const working = read(busy) !== null
+  const current = read(card)!
+  const lists = (read(board)?.lists ?? []).filter((list) => list.id !== current.listId)
+  return (
+    <Collapsible title={t('Report the work to Trello')}>
+      <Stack gap="sm">
+        <Text muted size="xs">
+          {t('Adds a comment that everyone on the board sees: the branch, and this link if you give one.')}
+        </Text>
+        <Input
+          label={t('Pull request link')}
+          placeholder={t('Optional')}
+          value={read(reportLink)}
+          disabled={working}
+          onChange={(value) => set(reportLink, value)}
+        />
+        <Select
+          label={t('Then move the card to')}
+          value={read(reportList)}
+          disabled={working}
+          options={[
+            { value: STAY, label: t('Leave it where it is') },
+            ...lists.map((list) => ({ value: list.id, label: list.name }))
+          ]}
+          onChange={(value) => set(reportList, value)}
+        />
+        <Button variant="outline" disabled={working} onPress={report}>
+          {t('Add comment')}
+        </Button>
+      </Stack>
+    </Collapsible>
+  )
+}
+
 function StartAgent() {
   const { workspaceId, agentPending } = read(card)!
   return (
@@ -128,6 +171,7 @@ function StartAgent() {
           <Text muted size="sm">
             {t('This card has a workspace.')}
           </Text>
+          <Report />
           <OpenWorkspace />
         </>
       ) : read(projects).length === 0 ? (

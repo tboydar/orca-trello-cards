@@ -32,6 +32,13 @@ export const untried = atom<string | null>(null)
 /** Where a new agent opens. */
 export const surface = atom<'chat' | 'terminal'>('surface', 'chat', { persist: 'plugin' })
 export const baseBranch = atom('')
+/** Whether to note the start on the card. Off for every card, since the whole board sees it. */
+export const comment = atom(false)
+/** Stands for no list. Orca draws no Select that has an empty value among its options. */
+export const STAY = 'stay'
+/** What a report says and does: a link to the work, and the list the card goes to. */
+export const reportLink = atom('')
+export const reportList = atom(STAY)
 export const newCard = atom({ listId: '', name: '', description: '' })
 export const search = atom('')
 export const onlyMine = atom('onlyMine', false, { persist: 'plugin' })
@@ -134,8 +141,8 @@ export const start = () =>
     }
   })
 
-/** Reading boards needs `read`; moving and adding cards needs `write`. Thirty days is the longest
- *  Trello offers short of `never`, so a leaked token stops working by itself. */
+/** Reading boards needs `read`; moving, adding and commenting on cards needs `write`. Thirty days
+ *  is the longest Trello offers short of `never`, so a leaked token stops working by itself. */
 export const authorize = () =>
   shell.openExternal(
     `https://trello.com/1/authorize?${new URLSearchParams({
@@ -210,6 +217,8 @@ async function reloadCard(): Promise<void> {
   if (id) {
     const fresh = await plugin.request('card.get', { cardId: id })
     changeCard(id, () => fresh)
+    // What was typed stays.
+    update(reportLink, (now) => now || (fresh.review ?? ''))
   }
 }
 
@@ -229,6 +238,9 @@ export const openCard = (id: string) =>
       fetchChoices()
     ])
     set(cardTab, 'description')
+    set(comment, false)
+    set(reportLink, detail.review ?? '')
+    set(reportList, STAY)
     set(card, detail)
   })
 
@@ -316,9 +328,16 @@ export const startAgent = () =>
       current.agentPending || !project
         ? { projectId: '', hostId: null }
         : { projectId: project.id, hostId: project.hostId, baseBranch: read(baseBranch) }
-    const { workspaceId, existing, surface: opened, promptSent } = await plugin.request(
+    const { workspaceId, existing, surface: opened, promptSent, commented } = await plugin.request(
       'card.start',
-      { prompt: current.prompt, cardId: current.id, ...target, agent: read(startWith), surface: read(surface) },
+      {
+        prompt: current.prompt,
+        cardId: current.id,
+        ...target,
+        agent: read(startWith),
+        surface: read(surface),
+        comment: read(comment)
+      },
       // Creating a worktree also runs the project's setup.
       { timeoutMs: 120_000 }
     ).catch(async (failure: { code?: string }) => {
@@ -341,6 +360,32 @@ export const startAgent = () =>
     } else {
       tell('Agent started in a terminal.')
     }
+    if (commented === false) {
+      const missing = t('The comment may be missing. Look at the card in Trello.')
+      set(notice, { text: `${read(notice)?.text ?? ''}\n${missing}`.trim(), tone: 'warning' })
+    }
+  })
+
+export const report = () =>
+  run('Commenting', async () => {
+    const id = read(card)?.id
+    if (!id) {
+      return
+    }
+    set(lastMove, null)
+    const { move } = await plugin.request('card.report', {
+      cardId: id,
+      link: read(reportLink),
+      listId: read(reportList) === STAY ? null : read(reportList)
+    })
+    tell('Comment added.')
+    set(reportList, STAY)
+    if (move) {
+      showIn(id, move.to)
+      set(lastMove, move)
+    }
+    // Shows the new comment. It is on the card even when this fails.
+    await reloadCard().catch(() => undefined)
   })
 
 export const openWorkspace = () =>

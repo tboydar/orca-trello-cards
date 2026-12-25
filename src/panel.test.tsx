@@ -60,7 +60,7 @@ test('moves a card and starts an agent', async () => {
     requests: {
       ...base,
       'card.move': (input) => (sent.push(input), moved),
-      'card.start': (input) => (sent.push(input), { workspaceId: 'w1', existing: false, surface: 'chat', promptSent: true })
+      'card.start': (input) => (sent.push(input), { workspaceId: 'w1', existing: false, surface: 'chat', promptSent: true, commented: null })
     }
   })
   const shown = await mount(panel, { host })
@@ -70,9 +70,62 @@ test('moves a card and starts an agent', async () => {
   await shown.press({ type: 'Button', text: 'Start agent' })
   assert.deepEqual(sent, [
     { cardId: ids.card, listId: ids.doing },
-    { surface: 'chat', prompt: 'Work on this Trello card', cardId: ids.card, projectId: 'p1', hostId: 'local', agent: 'claude', baseBranch: 'dev' }
+    { surface: 'chat', prompt: 'Work on this Trello card', cardId: ids.card, projectId: 'p1', hostId: 'local', agent: 'claude', baseBranch: 'dev', comment: false }
   ])
   assert.ok(shown.find({ type: 'Button', text: 'Open workspace' }))
+  assert.deepEqual(shown.errors, [])
+  await shown.unmount()
+})
+
+test('notes a start on the card only when asked, for that card alone', async () => {
+  const asked: boolean[] = []
+  const host = mockHost({
+    requests: {
+      ...base,
+      'card.start': ({ comment }) => {
+        asked.push(comment)
+        return { workspaceId: 'w1', existing: false, surface: 'chat', promptSent: true, commented: false }
+      }
+    }
+  })
+  const shown = await mount(panel, { host })
+  const box = { label: 'Comment on the card that an agent started' }
+  await shown.press({ type: 'ListItem', label: 'Fix login redirect' })
+  assert.equal(shown.find(box)?.props.checked, false)
+  await shown.toggle(box)
+  await shown.press({ type: 'Button', text: 'Back to board' })
+  await shown.press({ type: 'ListItem', label: '更新首頁文案' })
+  assert.equal(shown.find(box)?.props.checked, false)
+  await shown.toggle(box)
+  await shown.press({ type: 'Button', text: 'Start agent' })
+  assert.deepEqual(asked, [true])
+  // The agent runs all the same, and the panel says both.
+  assert.ok(shown.find({ type: 'Callout', text: /Agent started in a chat[^]*comment may be missing/ }))
+  assert.ok(shown.find({ type: 'Button', text: 'Open workspace' }))
+  await shown.unmount()
+})
+
+test('reports the work with the link Orca knows, moves the card, and can undo that move', async () => {
+  const sent: unknown[] = []
+  const review = 'https://github.com/a/b/pull/7'
+  const host = mockHost({
+    requests: {
+      ...base,
+      'card.get': () => ({ ...detail, workspaceId: 'w1', review, ...(sent.length ? { listId: ids.doing } : {}) }),
+      'card.report': (input) => (sent.push(input), { move: moved })
+    }
+  })
+  const shown = await mount(panel, { host })
+  await shown.press({ type: 'ListItem', label: 'Fix login redirect' })
+  await shown.toggle({ type: 'Collapsible', label: 'Report the work to Trello' })
+  assert.equal(shown.valueOf({ label: 'Pull request link' }), review)
+  await shown.select({ label: 'Then move the card to' }, ids.doing)
+  assert.deepEqual(sent, [])
+  await shown.press({ type: 'Button', text: 'Add comment' })
+  assert.deepEqual(sent, [{ cardId: ids.card, link: review, listId: ids.doing }])
+  assert.ok(shown.find({ type: 'Callout', text: 'Comment added.' }))
+  assert.equal(shown.find({ label: 'List' })?.props.value, ids.doing)
+  assert.ok(shown.find({ type: 'Button', text: 'Undo move' }))
   assert.deepEqual(shown.errors, [])
   await shown.unmount()
 })
@@ -135,7 +188,7 @@ test('offers the agents Orca has, and the usual ones when it cannot tell or the 
         ...base,
         'agents.installed': { agents: [...found], untried: null },
         'projects.list': { projects: [...where], truncated: false },
-        'card.start': (input) => (sent.push(input), { workspaceId: 'w1', existing: false, surface: 'chat', promptSent: true })
+        'card.start': (input) => (sent.push(input), { workspaceId: 'w1', existing: false, surface: 'chat', promptSent: true, commented: null })
       }
     })
     const shown = await mount(panel, { host })
@@ -305,7 +358,7 @@ test('an agent that did not start can be retried in its workspace, without a pro
       // The second start must work with no project to choose.
       'projects.list': () => ({ projects: pending ? [] : projects, truncated: false }),
       'card.start': () => {
-        if (pending) return { workspaceId: 'w1', existing: false, surface: 'chat', promptSent: true }
+        if (pending) return { workspaceId: 'w1', existing: false, surface: 'chat', promptSent: true, commented: null }
         pending = true
         throw hostError('action_failed', 'The workspace is ready, but the agent did not start.\nclaude: not found')
       }
