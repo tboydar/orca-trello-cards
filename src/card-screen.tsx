@@ -6,7 +6,7 @@ import { dueText, isLate } from './board-screen'
 import { t } from './i18n'
 import type { CardDetail } from './protocol'
 import {
-  agent, agents, baseBranch, board, busy, card, cardTab, closeCard, comment, keyOf, moreProjects, moveCard,
+  agent, agents, baseBranch, board, busy, card, cardTab, closeCard, comment, keyOf, looked, moreProjects, moveCard,
   openWorkspace, projectKey, projects, report, reportLink, reportList, reportTo, STAY, startAgent, startWith,
   surface, unlinkWorkspace, untried
 } from './state'
@@ -50,6 +50,7 @@ function ProjectFields() {
 function AgentFields() {
   const working = read(busy)
   const version = read(untried)
+  const unsure = read(card)?.startUnsure === true
   return (
     <>
       <Select
@@ -91,7 +92,20 @@ function AgentFields() {
         disabled={working !== null}
         onChange={(value) => set(comment, value)}
       />
-      <Button icon="play" disabled={working !== null} onPress={startAgent}>
+      {unsure ? (
+        <>
+          <Text tone="warning" size="sm">
+            {t("An earlier start may have created a workspace. Look in Orca's sidebar before you start again.")}
+          </Text>
+          <Checkbox
+            label={t('I looked: no agent works on this card')}
+            checked={read(looked)}
+            disabled={working !== null}
+            onChange={(value) => set(looked, value)}
+          />
+        </>
+      ) : null}
+      <Button icon="play" disabled={working !== null || (unsure && !read(looked))} onPress={startAgent}>
         {t('Start agent')}
       </Button>
       {working ? (

@@ -17,6 +17,9 @@ const linkKey = (cardId: string) => `workspace.${cardId}`
 
 /** Set while a card's workspace exists but its agent has not started. */
 const pendingKey = (cardId: string) => `pending.${cardId}`
+/** Set before a workspace is created, until it is sure what came of it. Means nothing on a card that
+ *  has a workspace. */
+const triedKey = (cardId: string) => `tried.${cardId}`
 
 /** The workspace started from a card, and the host it is on. */
 type Link = { id: string; hostId: string }
@@ -53,8 +56,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       const parsed = JSON.parse(saved) as Partial<Session> | null
       const member = parsed?.member
       if (
-        typeof parsed?.token !== 'string' ||
-        !parsed.token ||
+        !parsed ||
         typeof member?.id !== 'string' ||
         !member.id ||
         typeof member.name !== 'string'
@@ -62,7 +64,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         throw new Error('not a session')
       }
       return {
-        token: parsed.token,
+        token: requireToken(parsed.token),
         member: { id: member.id, name: member.name },
         connectedAt: typeof parsed.connectedAt === 'number' ? parsed.connectedAt : null
       }
@@ -131,6 +133,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     ])
     return {
       connected: now !== null,
+      memberId: now?.member.id ?? null,
       name: now?.member.name ?? null,
       canStoreToken: protection.status === 'os-keyring',
       endsAt: endOf(now?.connectedAt ?? null)
@@ -144,13 +147,17 @@ export default function activate(orca: OrcaWorkerApi): void {
       const member = { id: me.id, name: me.fullName }
       const connectedAt = Date.now()
       await orca.secrets.set(SESSION, JSON.stringify({ token, member, connectedAt } satisfies Session))
-      return { name: member.name, endsAt: endOf(connectedAt) }
+      return { memberId: member.id, name: member.name, endsAt: endOf(connectedAt) }
     })
   )
 
-  orca.panels.handle('session.disconnect', () =>
+  orca.panels.handle('session.disconnect', (input) =>
     inTurn(async () => {
       const now = await readSession()
+      if (now && now.member.id !== input?.memberId) {
+        // The person agreed to disconnect the account they see.
+        throw fail('conflict', 'Another Trello account is connected by now. Refresh to see it.')
+      }
       await orca.secrets.delete(SESSION)
       return {
         revoked: now ? await trello.revoke(now.token) : true,
@@ -168,10 +175,11 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   orca.panels.handle('card.get', async (input) => {
     const cardId = requireId(input?.cardId, 'card')
-    const [card, linked, pending] = await Promise.all([
+    const [card, linked, pending, tried] = await Promise.all([
       asMember(({ token, member }) => trello.card(token, member.id, cardId)),
       linkedWorkspace(cardId),
-      orca.storage.get(pendingKey(cardId))
+      orca.storage.get(pendingKey(cardId)),
+      orca.storage.get(triedKey(cardId))
     ])
     const agentPending = linked !== null && pending === true
     return {
@@ -180,6 +188,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       promptCut: promptIsCut(card),
       workspaceId: linked,
       agentPending,
+      startUnsure: linked === null && tried === true && !starting.has(cardId),
       review: linked && !agentPending ? await linkedReview(linked) : null
     }
   })
@@ -294,13 +303,17 @@ export default function activate(orca: OrcaWorkerApi): void {
     const typed = input.link?.trim() ?? ''
     const link = typed ? shareable(typed) : null
     if (typed && (!link || link.length > 2000)) {
-      throw fail('invalid_params', 'That is not a web address without a password in it.')
+      throw fail('invalid_params', 'That is not a web address, or it has a password or key in it.')
     }
     const asked = await session()
     await requireSame(cardId, input.workspaceId)
+    // Null when it is gone from Orca, as after a merge. The work can still be reported.
     const workspaceId = await linkedWorkspace(cardId)
     const text = doneComment(workspaceId && (await branchOf(workspaceId)), link)
     return asMember(async ({ token }) => {
+      if ((await trello.boardOf(token, cardId)) !== input.boardId) {
+        throw otherBoard()
+      }
       await trello.comment(token, cardId, text)
       if (!listId) {
         return { move: null, notMoved: null }
@@ -316,6 +329,9 @@ export default function activate(orca: OrcaWorkerApi): void {
   const otherWorkspace = () =>
     fail('conflict', 'This card has another workspace by now, or none. Refresh to see it.')
 
+  const otherBoard = () =>
+    fail('conflict', 'This card has moved to another board. Refresh to see it.')
+
   /** Another panel can have unlinked the workspace a person sees, or started a new one. */
   async function requireSame(cardId: string, seen: string | null): Promise<void> {
     const link = (await orca.storage.get(linkKey(cardId))) as Link | undefined
@@ -323,6 +339,12 @@ export default function activate(orca: OrcaWorkerApi): void {
       throw otherWorkspace()
     }
   }
+
+  /** Orca stops waiting after a while, which does not stop what it was doing. */
+  const begun = <T>(work: Promise<T>): Promise<T> =>
+    work.catch((error: Error & { code?: string }) => {
+      throw error.code === 'timeout' ? new UnknownOutcome(error.message) : error
+    })
 
   async function start(input: PluginRequestInput<'card.start'>, signal: AbortSignal) {
     const cardId = requireId(input?.cardId, 'card')
@@ -335,9 +357,10 @@ export default function activate(orca: OrcaWorkerApi): void {
     starting.add(cardId)
     let reserved = ''
     try {
-      const [linked, pending, untried] = await Promise.all([
+      const [linked, pending, tried, untried] = await Promise.all([
         linkedWorkspace(cardId),
         orca.storage.get(pendingKey(cardId)),
+        orca.storage.get(triedKey(cardId)),
         input.surface === 'chat' ? untriedOrca() : null
       ])
       if (linked && !pending) {
@@ -347,10 +370,19 @@ export default function activate(orca: OrcaWorkerApi): void {
         // Made for the project another panel chose, which is not what this person sees.
         throw otherWorkspace()
       }
+      if (!linked && tried && input.looked !== true) {
+        throw fail(
+          'conflict',
+          "An earlier start may have created a workspace. Look in Orca's sidebar before you start again."
+        )
+      }
       const { card, token } = await asMember(async (now) => ({
         card: await trello.card(now.token, now.member.id, cardId),
         token: now.token
       }))
+      if (card.boardId !== input.boardId) {
+        throw otherBoard()
+      }
       const prompt = cardPrompt(card)
       if (prompt !== input.prompt) {
         throw fail('conflict', 'This card changed after you opened it. Read it again, then start.')
@@ -412,7 +444,9 @@ export default function activate(orca: OrcaWorkerApi): void {
           if (chat) {
             started = chat
           } else {
-            await orca.host.call('agent.launch', { workspaceId: linked, agent: input.agent, prompt })
+            await begun(
+              orca.host.call('agent.launch', { workspaceId: linked, agent: input.agent, prompt })
+            )
           }
         } catch (error) {
           const chat = await woken(error, linked)
@@ -446,9 +480,20 @@ export default function activate(orca: OrcaWorkerApi): void {
         const { projects } = await orca.host.call('project.list')
         wantsChat = projects.filter((project) => project.id === input.projectId).length < 2
       }
-      // Storage that cannot save stops this before anything is created.
-      await orca.storage.set(pendingKey(cardId), true)
-      await orca.storage.delete(pendingKey(cardId))
+      /** The workspaces made since, where this start makes one. */
+      const newHere = async () => {
+        const listed = await orca.host.call('workspace.list').catch(() => null)
+        const added = (listed?.workspaces ?? []).filter((workspace) => !before.has(workspace.id))
+        const here = added.filter(
+          (workspace) =>
+            workspace.projectId === input.projectId && (workspace.hostId ?? 'local') === hostId
+        )
+        return { added, here, complete: listed !== null && !listed.truncated }
+      }
+      // Kept until the outcome is sure. Whatever fails from here on, even storage or this worker, nobody
+      // starts a second agent without being told to look first.
+      await orca.storage.set(triedKey(cardId), true)
+      const settled = () => orca.storage.delete(triedKey(cardId)).catch(() => undefined)
       try {
         const baseBranch = input.baseBranch?.trim()
         const chat = wantsChat
@@ -457,44 +502,42 @@ export default function activate(orca: OrcaWorkerApi): void {
         if (chat) {
           const workspaceId =
             chat.workspaceId ??
-            (await orca.host.call('workspace.list')).workspaces.find(
-              (workspace) => workspace.path === chat.path
-            )?.id
+            (await newHere()).here.find((workspace) => workspace.path === chat.path)?.id
           if (!workspaceId) {
-            throw new UnknownOutcome('Orca gave no clear answer.')
+            throw Object.assign(new UnknownOutcome('Orca gave no clear answer.'), { made: chat })
           }
           await remember(workspaceId)
+          await settled()
           const { surface, promptSent } = chat
           return { workspaceId, existing: false, surface, promptSent }
         }
-        const { workspaceId } = await orca.host.call('workspace.create', {
-          projectId: input.projectId,
-          ...(input.hostId ? { hostId: input.hostId } : {}),
-          ...(baseBranch ? { baseBranch } : {}),
-          name,
-          agent: input.agent,
-          prompt
-        })
+        const { workspaceId } = await begun(
+          orca.host.call('workspace.create', {
+            projectId: input.projectId,
+            ...(input.hostId ? { hostId: input.hostId } : {}),
+            ...(baseBranch ? { baseBranch } : {}),
+            name,
+            agent: input.agent,
+            prompt
+          })
+        )
         await remember(workspaceId)
+        await settled()
         return { workspaceId, existing: false, surface: 'terminal' as const, promptSent: true }
       } catch (error) {
         // The workspace can exist even so: Orca's error then names it. Only new ones count, so
         // another workspace is never taken for this card's.
         const message = String((error as Error).message)
-        const now = await orca.host.call('workspace.list').catch(() => null)
-        const added = (now?.workspaces ?? []).filter((workspace) => !before.has(workspace.id))
+        const { added, here, complete } = await newHere()
         // The whole name, as another card's can begin with it. Orca may put a prefix or a number to it.
         const named = new RegExp(`(^|/)${name}(-\\d+)?$`)
-        const alike = added.filter(
-          (workspace) =>
-            workspace.projectId === input.projectId &&
-            (workspace.hostId ?? 'local') === hostId &&
-            (named.test(workspace.name) || named.test(workspace.branch ?? ''))
+        const alike = here.filter(
+          (workspace) => named.test(workspace.name) || named.test(workspace.branch ?? '')
         )
         const told = error instanceof UnknownOutcome ? error.made : null
         const madeId =
           told?.workspaceId ??
-          (told && added.find((workspace) => workspace.path === told.path)?.id) ??
+          here.find((workspace) => told?.path && workspace.path === told.path)?.id ??
           added.find((workspace) => message.includes(workspace.id))?.id ??
           (alike.length === 1 ? alike[0]!.id : null)
         const lookFirst = (reason: string) =>
@@ -503,15 +546,19 @@ export default function activate(orca: OrcaWorkerApi): void {
             `A workspace may have been created. Look in Orca's sidebar before you start again.\n${reason.slice(0, 300)}`
           )
         if (!madeId) {
-          if (!now || now.truncated || error instanceof UnknownOutcome) {
+          if (!complete || error instanceof UnknownOutcome) {
             throw lookFirst(message)
           }
+          await settled()
           throw error
         }
         await save(madeId).catch((failure: Error) => {
           throw lookFirst(failure.message)
         })
         const chat = await woken(error, madeId)
+        if (chat || !(error instanceof UnknownOutcome)) {
+          await settled()
+        }
         if (chat) {
           return chat
         }
@@ -534,6 +581,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       await requireSame(cardId, input.workspaceId)
       await orca.storage.delete(linkKey(cardId))
       await orca.storage.delete(pendingKey(cardId))
+      await orca.storage.delete(triedKey(cardId))
       return { ok: true as const }
     } finally {
       starting.delete(cardId)

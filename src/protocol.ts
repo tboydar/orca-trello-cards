@@ -18,6 +18,7 @@ export type BoardView = {
   truncated: boolean
 }
 export type CardDetail = Card & {
+  boardId: string
   description: string
   url: string
   members: string[]
@@ -31,6 +32,8 @@ export type CardDetail = Card & {
   truncated: boolean
   /** True when the workspace exists but its agent has not started. */
   agentPending: boolean
+  /** True when an earlier start may have made a workspace that this card does not know of. */
+  startUnsure: boolean
   /** What an agent would get; `card.start` refuses if the card has changed since. */
   prompt: string
   /** The card is longer than what the agent gets of it. */
@@ -51,12 +54,16 @@ declare module 'orca' {
   interface PluginRequests {
     /** `endsAt` is the latest day the token can end; null for one from 0.1.0, which never ends. */
     'session.get': {
-      output: { connected: boolean; name: string | null; canStoreToken: boolean; endsAt: number | null }
+      output: { connected: boolean; memberId: string | null; name: string | null; canStoreToken: boolean; endsAt: number | null }
     }
-    'session.connect': { input: { token: string }; output: { name: string; endsAt: number | null } }
+    'session.connect': {
+      input: { token: string }
+      output: { memberId: string; name: string; endsAt: number | null }
+    }
     /** `revoked` is false when Trello could not be told; the local token is gone either way.
-     *  `connectedAt` then helps to find it among the account's applications. */
-    'session.disconnect': { output: { revoked: boolean; connectedAt: number | null } }
+     *  `connectedAt` then helps to find it among the account's applications. `conflict` when another
+     *  account than `memberId` is connected by now. */
+    'session.disconnect': { input: { memberId: string | null }; output: { revoked: boolean; connectedAt: number | null } }
     'boards.list': { output: Board[] }
     'board.get': { input: { boardId: string }; output: BoardView }
     'card.get': { input: { cardId: string }; output: CardDetail }
@@ -74,9 +81,11 @@ declare module 'orca' {
      *  version when chats were not tried on it (empty when unknown): agents then open in a terminal. */
     'agents.installed': { output: { agents: AgentChoice[]; untried: string | null } }
     'card.start': {
-      /** `workspaceId` is the one on screen that still waits for its agent; null to make a new one. */
-      input: { cardId: string; workspaceId: string | null; projectId: string; hostId: string | null; agent: string; baseBranch?: string; prompt: string; surface: 'chat' | 'terminal'; comment: boolean }
-      /** `conflict` when the card changed after `prompt` was read, or has another workspace by now. */
+      /** `workspaceId` is the one on screen that still waits for its agent; null to make a new one.
+       *  `looked`: the person has checked in Orca that no earlier start is at work (`startUnsure`). */
+      input: { cardId: string; boardId: string; looked: boolean; workspaceId: string | null; projectId: string; hostId: string | null; agent: string; baseBranch?: string; prompt: string; surface: 'chat' | 'terminal'; comment: boolean }
+      /** `conflict` when the card changed after `prompt` was read, or has another workspace or board by now,
+       *  or when an earlier start is unsure and nobody `looked`. */
       /** `surface` is where the agent really started; null when it already had. */
       output: {
         workspaceId: string
@@ -88,9 +97,10 @@ declare module 'orca' {
         commented: boolean | null
       }
     }
-    /** Comments that the work is ready, with the branch and `link`, then moves the card to `listId`. */
+    /** Comments that the work is ready, with the branch and `link`, then moves the card to `listId`.
+     *  `conflict` when the card is no longer on `boardId`, where other people would read it. */
     'card.report': {
-      input: { cardId: string; workspaceId: string | null; link: string; listId: string | null }
+      input: { cardId: string; boardId: string; workspaceId: string | null; link: string; listId: string | null }
       /** `notMoved` says why the card may not have moved. The comment is on it all the same. */
       output: { move: Move | null; notMoved: string | null }
     }

@@ -8,7 +8,7 @@ type Reply = {
   error?: {
     code?: string
     message?: string
-    data?: { operationId?: string; cause?: string }
+    data?: { operationId?: string; cause?: string; effectsApplied?: boolean; requestSent?: boolean }
   }
   result?: {
     worktree?: { identity?: { key?: string } }
@@ -24,9 +24,17 @@ export type Started = { surface: Surface; promptSent: boolean }
 const NOT_BEGUN = ['agent_launch_surface_unavailable', 'incompatible_runtime', 'invalid_argument']
 /** Orca lost track of the launch: the agent may well be running. */
 const UNKNOWN = 'agent_session_operation_unknown'
+/** No agent runs: refused for what was asked, or it ended at once. Orca reports most other failures,
+ *  before the start and after it, as `runtime_error`, which tells nothing. */
+const NOT_RUNNING = [
+  'selector_not_found', 'selector_ambiguous', 'repo_not_found', 'worktree_create_collision',
+  'agent_launch_target_forbidden', 'agent_session_exited_during_start'
+]
 const ASK_AGAIN = 3
 /** For questions that only look something up; nothing is lost when they are cut off. */
 const LOOKUP_MS = 10_000
+/** A start also runs the project's setup. One that hangs must not block its card for good. */
+const START_MS = 600_000
 
 /** Thrown when the agent may be running, so nobody may start it afresh. */
 export class UnknownOutcome extends Error {
@@ -104,7 +112,7 @@ export async function runCommand(
 
 /** Replaced in tests. */
 export const cli = {
-  /** `timeout` in milliseconds, for commands that only read; none by default. */
+  /** `timeout` in milliseconds. A command that is cut off gives no answer, though it ran. */
   run: (args: string[], timeout?: number) =>
     runCommand(commandPath(process.platform, process.resourcesPath), args, timeout),
   wait: (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
@@ -155,7 +163,7 @@ async function orChanged<T>(work: () => Promise<T>): Promise<T> {
 /** Null when a chat cannot be started this way and nothing was begun. */
 async function ask(args: string[]): Promise<NonNullable<Reply['result']> | null> {
   const command = [...args, '--surface', 'chat', '--json']
-  const out = await cli.run(command)
+  const out = await cli.run(command, START_MS)
   if (out === null) {
     return null
   }
@@ -166,7 +174,7 @@ async function ask(args: string[]): Promise<NonNullable<Reply['result']> | null>
     if (!operationId) {
       break
     }
-    const again = await cli.run([...command, '--retry-launch', operationId])
+    const again = await cli.run([...command, '--retry-launch', operationId], START_MS)
     if (again === null) {
       break
     }
@@ -189,7 +197,10 @@ async function ask(args: string[]): Promise<NonNullable<Reply['result']> | null>
   if (NOT_BEGUN.includes(reply.error?.code ?? '')) {
     return null
   }
-  throw fail('action_failed', reply.error?.message ?? 'Orca gave no clear answer.')
+  const { code = '', message = 'Orca gave no clear answer.', data } = reply.error ?? {}
+  const nothing =
+    NOT_RUNNING.includes(code) || data?.effectsApplied === false || data?.requestSent === false
+  throw nothing ? fail('action_failed', message) : new UnknownOutcome(message)
 }
 
 /** Card and form values follow a flag, so one that looks like a flag is refused. */
@@ -252,7 +263,7 @@ const LOOKS_BEFORE_WAKING = 3
 const LOOKS = 15
 
 /** What a command that only reads or sends answers, or null when it fails. */
-async function result<T>(args: string[], timeout?: number): Promise<T | null> {
+async function result<T>(args: string[], timeout = LOOKUP_MS): Promise<T | null> {
   const out = await cli.run([...args, '--json'], timeout)
   try {
     const reply = JSON.parse(out ?? '') as { ok: boolean; result?: T }
@@ -265,26 +276,25 @@ async function result<T>(args: string[], timeout?: number): Promise<T | null> {
 /** The agents Orca can start on this computer. Orca's plugin API does not list them. */
 export async function installedAgents(): Promise<AgentChoice[]> {
   const found = await result<{ agents?: { id?: string; name?: string; default?: boolean }[] }>(
-    ['agent', 'installed'],
-    LOOKUP_MS
+    ['agent', 'installed']
   )
-  return (Array.isArray(found?.agents) ? found.agents : []).flatMap(({ id, name, default: preferred }) =>
-    typeof id === 'string' && id
+  return (Array.isArray(found?.agents) ? found.agents : []).flatMap((agent) => {
+    const { id, name, default: preferred } = agent ?? {}
+    return typeof id === 'string' && id
       ? [{ id, name: typeof name === 'string' && name ? name : id, preferred: preferred === true }]
       : []
-  )
+  })
 }
 
 /** The pull or merge request linked to a workspace in Orca, if any. Without the part after its path,
  *  which can hold a key and which nobody would look at before posting it. */
 export async function linkedReview(workspaceId: string): Promise<string | null> {
   const found = await result<{ references?: { type?: string; url?: string }[] }>(
-    ['reference', 'list', '--worktree', workspaceId],
-    LOOKUP_MS
+    ['reference', 'list', '--worktree', workspaceId]
   )
   const items = Array.isArray(found?.references) ? found.references : []
   const url = items.find((item) => item?.type === 'pr' || item?.type === 'mr')?.url
-  return (typeof url === 'string' && shareable(url)?.replace(/[?#].*$/, '')) || null
+  return typeof url === 'string' ? shareable(url.replace(/[?#].*$/, '')) : null
 }
 
 /**

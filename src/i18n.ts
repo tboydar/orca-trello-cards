@@ -141,17 +141,23 @@ const zh: Record<string, string> = {
   'Add comment': '新增留言',
   Commenting: '留言中',
   'Comment added.': '留言已新增。',
-  'That is not a web address without a password in it.': '這不是有效的網址，或網址裡含有密碼。',
+  'That is not a web address, or it has a password or key in it.': '這不是有效的網址，或網址裡含有密碼或金鑰。',
   'The comment was added, but the card may not have moved.': '留言已新增，但卡片可能沒有移動。',
   'No answer from Trello. Refresh to see if the card was moved before you try again.':
     'Trello 沒有回應。請先重新整理，確認卡片有沒有移動，再決定是否重試。',
   'This card has another workspace by now, or none. Refresh to see it.':
     '這張卡片的工作區已經更換或解除連結。請重新整理後再看。',
+  'Another Trello account is connected by now. Refresh to see it.':
+    '現在連接的是另一個 Trello 帳號。請重新整理後再看。',
+  'This card has moved to another board. Refresh to see it.': '這張卡片已移到另一個看板。請重新整理後再看。',
+  "An earlier start may have created a workspace. Look in Orca's sidebar before you start again.":
+    '先前那次啟動可能已建立工作區。再次啟動前，請先查看 Orca 的側邊欄。',
+  'I looked: no agent works on this card': '我看過了：沒有 agent 在處理這張卡片',
   'Another Trello account was connected meanwhile.': '這段期間已連接另一個 Trello 帳號。',
   'This card is long, so the agent gets only its first part. See below where it is cut.':
     '這張卡片很長，agent 只會拿到前面的部分。截斷的位置請看下方內容。',
-  "No answer from Trello. Look at the card's comments before you try again.":
-    'Trello 沒有回應。請先查看卡片的留言，再決定是否重試。',
+  "No answer from Trello. Refresh, then look at the card's comments before you try again.":
+    'Trello 沒有回應。請先重新整理並查看卡片的留言，再決定是否重試。',
   'Open in': '開啟方式',
   Chat: '對話',
   Terminal: '終端機',

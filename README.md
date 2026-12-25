@@ -108,8 +108,11 @@ If Trello does not take the first comment, the agent keeps running and the panel
 Chats are allowed on Orca 1.4.276 and later 1.4 versions (`TRIED` in `src/chat.ts`). Before allowing a new line
 such as 1.5, start one agent per cell with a board made for testing (`e2e/live.py --start` does it on macOS and
 prints the version), check that exactly one agent runs and has the card text, and write the version and date
-here. If Orca changes its answers within 1.4, the panel says that Orca answered in a way it does not know, as
+here. The script compares the card text only in a chat; in a terminal, look at it yourself. If Orca changes its answers within 1.4, the panel says that Orca answered in a way it does not know, as
 opposed to an agent that failed to start, and never starts a second one.
+
+When Orca cannot say what became of a start, the card remembers that. The panel then asks you to look in Orca
+and to confirm that no agent works on the card before it starts another.
 
 ## Develop
 

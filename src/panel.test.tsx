@@ -3,7 +3,7 @@ import { agents, boards, detail, ids, projects, token, view } from './fixtures'
 import * as panel from './panel'
 
 const base = {
-  'session.get': { connected: true, name: 'Sam Lee', canStoreToken: true, endsAt: null },
+  'session.get': { connected: true, memberId: ids.me, name: 'Sam Lee', canStoreToken: true, endsAt: null },
   'boards.list': boards,
   'board.get': view,
   'card.get': detail,
@@ -18,8 +18,8 @@ test('connects with a pasted token and shows the board', async () => {
     results: { 'shell.openExternal': { opened: true } },
     requests: {
       ...base,
-      'session.get': { connected: false, name: null, canStoreToken: true, endsAt: null },
-      'session.connect': { name: 'Sam Lee', endsAt: null }
+      'session.get': { connected: false, memberId: null, name: null, canStoreToken: true, endsAt: null },
+      'session.connect': { memberId: ids.me, name: 'Sam Lee', endsAt: null }
     }
   })
   const shown = await mount(panel, { host })
@@ -70,7 +70,7 @@ test('moves a card and starts an agent', async () => {
   await shown.press({ type: 'Button', text: 'Start agent' })
   assert.deepEqual(sent, [
     { cardId: ids.card, listId: ids.doing },
-    { surface: 'chat', prompt: 'Work on this Trello card', cardId: ids.card, workspaceId: null, projectId: 'p1', hostId: 'local', agent: 'claude', baseBranch: 'dev', comment: false }
+    { surface: 'chat', prompt: 'Work on this Trello card', cardId: ids.card, boardId: ids.board, looked: false, workspaceId: null, projectId: 'p1', hostId: 'local', agent: 'claude', baseBranch: 'dev', comment: false }
   ])
   assert.ok(shown.find({ type: 'Button', text: 'Open workspace' }))
   assert.deepEqual(shown.errors, [])
@@ -123,7 +123,7 @@ test('reports the work with the link Orca knows, moves the card, and can undo th
   await shown.select({ label: 'Then move the card to' }, ids.doing)
   assert.deepEqual(sent, [])
   await shown.press({ type: 'Button', text: 'Add comment' })
-  assert.deepEqual(sent, [{ cardId: ids.card, workspaceId: 'w1', link: review, listId: ids.doing }])
+  assert.deepEqual(sent, [{ cardId: ids.card, boardId: ids.board, workspaceId: 'w1', link: review, listId: ids.doing }])
   assert.ok(shown.find({ type: 'Callout', text: 'Comment added.' }))
   assert.equal(shown.find({ label: 'List' })?.props.value, ids.doing)
   await shown.press({ type: 'Button', text: 'Undo move' })
@@ -206,7 +206,8 @@ test('a report whose answer was lost shows the comments, and offers only what st
   await shown.toggle({ type: 'Collapsible', label: 'Report the work to Trello' })
   await shown.press({ type: 'Button', text: 'Add comment' })
   assert.ok(shown.find({ type: 'Callout', text: /Look at the card's comments/ }))
-  assert.ok(shown.find({ type: 'Tab', label: `Comments ${comments.length}` }) ?? shown.find({ text: /ready for review/ }))
+  assert.equal(shown.find({ type: 'Tabs' })?.props.value, 'comments')
+  assert.ok(shown.find({ type: 'Tab', label: `Comments ${comments.length}` }))
 
   // Untouched, the link follows Orca. Emptied, it stays empty. A list that is gone is not chosen.
   await shown.select({ label: 'Then move the card to' }, ids.doing)
@@ -431,7 +432,7 @@ test('a rejected token returns to the connect screen', async () => {
   const host = mockHost({
     requests: {
       ...base,
-      'session.get': () => ({ connected, name: 'Sam Lee', canStoreToken: true, endsAt: null }),
+      'session.get': () => ({ connected, memberId: connected ? ids.me : null, name: 'Sam Lee', canStoreToken: true, endsAt: null }),
       'boards.list': () => {
         connected = false
         throw hostError('consent_required', 'Trello no longer accepts this connection. Connect again.')
@@ -449,12 +450,12 @@ test('a lost connection leaves nothing of the old account', async () => {
   const host = mockHost({
     requests: {
       ...base,
-      'session.get': () => ({ connected: !gone, name: 'Sam Lee', canStoreToken: true, endsAt: null }),
+      'session.get': () => ({ connected: !gone, memberId: ids.me, name: 'Sam Lee', canStoreToken: true, endsAt: null }),
       'boards.list': () => {
         if (gone) throw hostError('consent_required', 'Trello no longer accepts this connection. Connect again.')
         return boards
       },
-      'session.connect': { name: 'Someone else', endsAt: null }
+      'session.connect': { memberId: ids.me, name: 'Someone else', endsAt: null }
     }
   })
   const shown = await mount(panel, { host })
@@ -561,6 +562,108 @@ test('a refusal from Orca itself does not sign out of Trello', async () => {
   await shown.press({ type: 'Button', text: 'Start agent' })
   assert.ok(shown.find({ text: 'Orca needs approval.' }))
   assert.ok(shown.find({ type: 'Button', text: 'Back to board' }))
+  await shown.unmount()
+})
+
+test('starts again after an unsure start only once the person has looked', async () => {
+  const sent: boolean[] = []
+  let startUnsure = true
+  const host = mockHost({
+    requests: {
+      ...base,
+      'card.get': () => ({ ...detail, startUnsure }),
+      'card.start': ({ looked }) => {
+        sent.push(looked)
+        if (sent.length === 1) throw hostError('action_failed', 'Orca gave no clear answer.')
+        startUnsure = false
+        return { workspaceId: 'w1', existing: false, surface: 'chat', promptSent: true, commented: null }
+      }
+    }
+  })
+  const shown = await mount(panel, { host })
+  await shown.press({ type: 'ListItem', label: 'Fix login redirect' })
+  const start = () => shown.find({ type: 'Button', text: 'Start agent' })
+  const looked = { type: 'Checkbox', label: 'I looked: no agent works on this card' }
+  for (let n = 1; n < 3; n += 1) {
+    // Asked anew after each try.
+    assert.ok(shown.find({ text: /earlier start may have created a workspace/ }))
+    assert.equal(start()?.props.disabled, true)
+    await shown.toggle(looked)
+    await shown.press({ type: 'Button', text: 'Start agent' })
+  }
+  assert.deepEqual(sent, [true, true])
+  assert.ok(shown.find({ type: 'Button', text: 'Open workspace' }))
+  await shown.unmount()
+})
+
+test('a card that failed to open leaves the next one alone', async () => {
+  let late: (() => void) | undefined
+  let opened = 0
+  const host = mockHost({
+    requests: {
+      ...base,
+      'card.get': () => {
+        opened += 1
+        if (opened === 1) throw hostError('unavailable', 'No.')
+        return detail
+      },
+      'projects.list': () =>
+        opened > 1 || late ? base['projects.list'] : new Promise((done) => (late = () => done(base['projects.list'])))
+    }
+  })
+  const shown = await mount(panel, { host })
+  const opening = shown.press({ type: 'ListItem', label: 'Fix login redirect' })
+  while (!late) {
+    await new Promise((done) => setTimeout(done, 1))
+  }
+  await new Promise((done) => setTimeout(done, 20))
+  assert.ok(shown.find({ type: 'Spinner' }))
+  late()
+  await opening
+  assert.equal(shown.find({ type: 'Spinner' }), null)
+  await shown.unmount()
+})
+
+test('shows who is connected after a refresh, and that account alone is disconnected', async () => {
+  let who = { memberId: ids.me, name: 'Sam Lee' }
+  const asked: unknown[] = []
+  const host = mockHost({
+    requests: {
+      ...base,
+      'session.get': () => ({ connected: true, canStoreToken: true, endsAt: null, ...who }),
+      'session.disconnect': (input) => (asked.push(input), { revoked: true, connectedAt: null })
+    }
+  })
+  const shown = await mount(panel, { host })
+  await shown.press({ type: 'ListItem', label: 'Fix login redirect' })
+  who = { memberId: ids.other, name: 'Kim Wu' }
+  await shown.press({ type: 'IconButton', label: 'Refresh' })
+  assert.equal(shown.find({ type: 'Button', text: 'Back to board' }), null)
+  await shown.press({ type: 'IconButton', label: 'Disconnect Kim Wu' })
+  await shown.press({ type: 'Button', text: 'Disconnect' })
+  assert.deepEqual(asked, [{ memberId: ids.other }])
+  await shown.unmount()
+})
+
+test('a card that was in the list already shows where Trello has it', async () => {
+  let cards = view.cards
+  const host = mockHost({
+    requests: {
+      ...base,
+      'board.get': () => ({ ...view, cards }),
+      'card.move': () => {
+        cards = [{ ...view.cards[0]!, listId: ids.doing }, { ...view.cards[0]!, id: ids.other, number: 13, name: 'Below it', listId: ids.doing }]
+        return null
+      }
+    }
+  })
+  const shown = await mount(panel, { host })
+  await shown.press({ type: 'ListItem', label: 'Fix login redirect' })
+  await shown.select({ label: 'List' }, ids.doing)
+  assert.equal(shown.find({ label: 'List' })?.props.value, ids.doing)
+  await shown.press({ type: 'Button', text: 'Back to board' })
+  assert.ok(shown.find({ type: 'ListItem', label: 'Below it' }))
+  assert.equal(shown.find({ type: 'Button', text: 'Undo move' }), null)
   await shown.unmount()
 })
 

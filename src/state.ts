@@ -6,6 +6,7 @@ import { API_KEY, TOKEN_DAYS } from './trello'
 
 type Session = {
   connected: boolean
+  memberId: string | null
   name: string | null
   canStoreToken: boolean
   endsAt: number | null
@@ -34,6 +35,8 @@ export const surface = atom<'chat' | 'terminal'>('surface', 'chat', { persist: '
 export const baseBranch = atom('')
 /** Whether to note the start on the card. Off for every card, since the whole board sees it. */
 export const comment = atom(false)
+/** The person says that no earlier start is at work on this card. */
+export const looked = atom(false)
 /** Stands for no list. Orca draws no Select that has an empty value among its options. */
 export const STAY = 'stay'
 /** What a report says and does: a link to the work, and the list the card goes to. */
@@ -82,7 +85,7 @@ export const visibleCards = derived(() => {
 
 /** Nothing of one account may still show when another connects. */
 function forgetAccount(): void {
-  update(session, (now) => (now ? { ...now, connected: false, name: null, endsAt: null } : now))
+  update(session, (now) => (now ? { ...now, connected: false, memberId: null, name: null, endsAt: null } : now))
   set(boards, [])
   set(board, null)
   set(card, null)
@@ -175,16 +178,18 @@ export const authorize = () =>
 
 export const connect = () =>
   run('Connecting', async () => {
-    const { name, endsAt } = await plugin.request('session.connect', { token: read(tokenDraft) })
+    const { memberId, name, endsAt } = await plugin.request('session.connect', { token: read(tokenDraft) })
     set(tokenDraft, '')
-    set(session, { connected: true, name, canStoreToken: true, endsAt })
+    set(session, { connected: true, memberId, name, canStoreToken: true, endsAt })
     await fetchBoards()
   })
 
 export const disconnect = () =>
   run('Disconnecting', async () => {
     set(leaving, false)
-    const { revoked, connectedAt } = await plugin.request('session.disconnect')
+    const { revoked, connectedAt } = await plugin.request('session.disconnect', {
+      memberId: read(session)?.memberId ?? null
+    })
     forgetAccount()
     if (revoked) {
       tell('Disconnected from Trello.')
@@ -201,6 +206,15 @@ export const disconnect = () =>
 
 export const refresh = () =>
   run('Refreshing', async () => {
+    // Another panel can have connected another account, whose name then has to show.
+    const now = await plugin.request('session.get')
+    if (!now.connected || now.memberId !== read(session)?.memberId) {
+      forgetAccount()
+    }
+    set(session, now)
+    if (!now.connected) {
+      return
+    }
     await fetchBoards()
     if (read(card)) {
       await together(reloadCard(), fetchChoices())
@@ -265,14 +279,16 @@ export const openCard = (id: string) =>
     if (read(lastMove)?.cardId !== id) {
       set(lastMove, null)
     }
-    const [detail] = await Promise.all([
-      plugin.request('card.get', { cardId: id }),
+    await together(
+      plugin.request('card.get', { cardId: id }).then((detail) => {
+        set(cardTab, 'description')
+        set(comment, false)
+        set(looked, false)
+        newReport(detail.review)
+        set(card, detail)
+      }),
       fetchChoices()
-    ])
-    set(cardTab, 'description')
-    set(comment, false)
-    newReport(detail.review)
-    set(card, detail)
+    )
   })
 
 export const createCard = async () => {
@@ -313,8 +329,14 @@ export const moveCard = (listId: string) =>
     }
     // The move before stays undoable until this one is made.
     const move = await plugin.request('card.move', { cardId: current.id, listId }, TRELLO_WRITE)
-    showIn(current.id, listId)
     set(lastMove, move)
+    if (move) {
+      showIn(current.id, listId)
+    } else {
+      // It was there already, and only Trello knows its place among the other cards.
+      changeCard(current.id, (now) => ({ ...now, listId }))
+      await fetchBoard()
+    }
   })
 
 /** Shows a card at the bottom of a list, which is where a move puts it. */
@@ -369,6 +391,8 @@ export const startAgent = () =>
       {
         prompt: current.prompt,
         cardId: current.id,
+        boardId: current.boardId,
+        looked: read(looked),
         workspaceId: current.workspaceId,
         ...target,
         agent: read(startWith),
@@ -379,12 +403,13 @@ export const startAgent = () =>
       { timeoutMs: 120_000 }
     ).catch(async (failure: { code?: string }) => {
       // The start may have got part of the way, so show what the card has now.
+      set(looked, false)
       await reloadCard().catch(() => undefined)
       throw failure.code === 'timeout'
         ? new Error('This is taking long, and the workspace may still be on its way. Refresh in a moment.')
         : failure
     })
-    changeCard(current.id, (now) => ({ ...now, workspaceId, agentPending: false }))
+    changeCard(current.id, (now) => ({ ...now, workspaceId, agentPending: false, startUnsure: false }))
     const wanted = read(surface)
     if (existing) {
       tell('This card already has a workspace.')
@@ -412,11 +437,14 @@ export const report = () =>
     const listId = read(reportTo) === STAY ? null : read(reportTo)
     const { move, notMoved } = await plugin.request(
       'card.report',
-      { cardId: current.id, workspaceId: current.workspaceId, link: read(reportLink), listId },
+      { cardId: current.id, boardId: current.boardId, workspaceId: current.workspaceId, link: read(reportLink), listId },
       TRELLO_WRITE
-    ).catch(async (failure) => {
+    ).catch(async (failure: { code?: string }) => {
       // The comment may be there although the answer was lost, so it shows before anyone tries again.
       await reloadCard().catch(() => undefined)
+      if (failure.code === 'unavailable' || failure.code === 'timeout') {
+        set(cardTab, 'comments')
+      }
       throw failure
     })
     set(reportList, STAY)
@@ -427,12 +455,12 @@ export const report = () =>
     } else {
       tell('Comment added.')
     }
-    if (listId && !notMoved) {
-      showIn(current.id, listId)
+    if (move) {
+      showIn(current.id, move.to.listId)
       set(lastMove, move)
     }
     // Shows the new comment, and where the card is. The comment is on it even when this fails.
-    await together(reloadCard(), ...(notMoved ? [fetchBoard()] : [])).catch(() => undefined)
+    await together(reloadCard(), ...(listId && !move ? [fetchBoard()] : [])).catch(() => undefined)
   })
 
 export const openWorkspace = () =>

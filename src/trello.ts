@@ -51,13 +51,22 @@ export function isWebLink(url: string): boolean {
   }
 }
 
-/** A web address that can go on a card for all to see: none that holds a password. */
+/** What a value in a web address is called when it opens something by itself. */
+const KEY_NAME = /token|secret|passw|pwd|key$|auth(?!or)|sig$|signature|session|credential/i
+
+/** A web address that can go on a card for all to see: none that holds a password or key. */
 export function shareable(url: string): string | null {
   if (!isWebLink(url)) {
     return null
   }
-  const { username, password, href } = new URL(url)
-  return username || password ? null : href
+  const { username, password, href, searchParams, hash } = new URL(url)
+  let secret = username !== '' || password !== ''
+  for (const part of [searchParams, new URLSearchParams(hash.slice(1))]) {
+    part.forEach((_value, name) => {
+      secret ||= KEY_NAME.test(name)
+    })
+  }
+  return secret ? null : href
 }
 
 export function requireId(value: unknown, what: string): string {
@@ -137,6 +146,7 @@ type RawCard = {
   id: string
   idShort: number
   name: string
+  idBoard?: string
   idList: string
   due: string | null
   dueComplete?: boolean
@@ -172,13 +182,23 @@ function toCard(raw: RawCard, memberId: string): Card {
 
 export type CardText = Omit<
   CardDetail,
-  'workspaceId' | 'agentPending' | 'prompt' | 'promptCut' | 'review'
+  'workspaceId' | 'agentPending' | 'startUnsure' | 'prompt' | 'promptCut' | 'review'
 >
+
+const noAnswer = () => unsure(fail('action_failed', 'Trello answered with an error.'))
+
+/** Whatever Trello makes has an id, so an answer without one does not show that it was made. */
+function toId(raw: { id?: unknown } | null): { id: string } {
+  if (typeof raw?.id !== 'string') {
+    throw noAnswer()
+  }
+  return { id: raw.id }
+}
 
 /** Undoing a move depends on both parts, so an answer without them is no answer. */
 function toPlace(raw: { idList?: unknown; pos?: unknown } | null): Place {
   if (typeof raw?.idList !== 'string' || typeof raw.pos !== 'number') {
-    throw unsure(fail('action_failed', 'Trello answered with an error.'))
+    throw noAnswer()
   }
   return { listId: raw.idList, pos: raw.pos }
 }
@@ -235,7 +255,7 @@ export const trello = {
     const raw = await call<RawDetail>(
       token,
       'GET',
-      `/cards/${cardId}?fields=${CARD_FIELDS},desc,shortUrl&members=true&member_fields=fullName&checklists=all&attachments=true&attachment_fields=name,url,bytes&actions=commentCard&actions_limit=${MAX_COMMENTS + 1}`
+      `/cards/${cardId}?fields=${CARD_FIELDS},idBoard,desc,shortUrl&members=true&member_fields=fullName&checklists=all&attachments=true&attachment_fields=name,url,bytes&actions=commentCard&actions_limit=${MAX_COMMENTS + 1}`
     )
     // Any text cut short here makes the card say so.
     let shortened = raw.name.length > MAX_NAME ||
@@ -277,6 +297,7 @@ export const trello = {
     const base = toCard(raw, memberId)
     return {
       ...base,
+      boardId: raw.idBoard ?? '',
       description,
       url: raw.shortUrl,
       members,
@@ -291,21 +312,25 @@ export const trello = {
     }
   },
   create: (token: string, listId: string, name: string, desc: string) =>
-    call<{ id: string }>(token, 'POST', '/cards', {
+    call<object>(token, 'POST', '/cards', {
       idList: listId,
       name,
       desc,
       pos: 'bottom'
-    }).catch(
+    }).then(toId).catch(
       lookFirst('No answer from Trello. Refresh to see if the card was added before you try again.')
     ),
   comment: (token: string, cardId: string, text: string) =>
-    call<unknown>(
+    call<object>(
       token,
       'POST',
       `/cards/${cardId}/actions/comments?${new URLSearchParams({ text })}`
-    ).catch(
-      lookFirst("No answer from Trello. Look at the card's comments before you try again.")
+    ).then(toId).catch(
+      lookFirst("No answer from Trello. Refresh, then look at the card's comments before you try again.")
+    ),
+  boardOf: (token: string, cardId: string): Promise<string | undefined> =>
+    call<{ idBoard?: string } | null>(token, 'GET', `/cards/${cardId}?fields=idBoard`).then(
+      (raw) => raw?.idBoard
     ),
   place: (token: string, cardId: string): Promise<Place> =>
     call<object>(token, 'GET', `/cards/${cardId}?fields=idList,pos`).then(toPlace),
