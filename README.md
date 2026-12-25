@@ -10,11 +10,11 @@ An unofficial [Orca](https://orca.dev) plugin. Not affiliated with, or endorsed 
 - If you want, tell the board: a comment when an agent starts, and one with the pull request when the work is
   ready.
 
-Needs Orca 1.4.276 or newer, on macOS, Windows or Linux. So far it has only been tried on macOS: it uses
-nothing specific to one system, but **Windows and Linux are untested**
-([what was tried](#what-was-tried)). Please
-[report what you find](https://github.com/tboydar/orca-trello-cards/issues). On Linux, Orca needs a key
-store such as GNOME Keyring or KWallet to keep your token.
+Needs Orca 1.4.276 or newer, on macOS, Windows or Linux. So far it has only been tried on macOS:
+**Windows and Linux are untested** ([what was tried](#what-was-tried)). For chats the plugin runs the command
+inside your Orca app, `bin/orca` on macOS and `bin/orca-ide` on Linux. On Windows it runs none, and agents
+start in a terminal. Please [report what you find](https://github.com/tboydar/orca-trello-cards/issues). On
+Linux, Orca needs a key store such as GNOME Keyring or KWallet to keep your token.
 
 The panel speaks English and Traditional Chinese.
 
@@ -55,7 +55,9 @@ Agents open in Orca's Chat UI unless you choose **Terminal**. Orca's plugin API 
 for a chat the plugin runs the command-line tool inside your Orca app, without a shell. Where that cannot
 work (projects on SSH hosts, Windows, or an agent without a chat), the agent starts in a terminal and the
 panel says so. The same goes for an Orca outside 1.4: that tool can change between versions, so chats stay off
-until they were tried there, and the panel tells you before you start.
+until they were tried there, and the panel tells you before you start. If the plugin cannot find or run that
+tool, the agent also starts in a terminal and the panel says so; the plugin log
+(`orca plugin logs local.trello-cards`) says why.
 
 **Agents get no access to Trello from this plugin.** They get the card text you see before you start them, and
 nothing else: your token stays in the plugin, and it adds no MCP server. If you want agents to read and change
@@ -102,8 +104,8 @@ If Trello does not take the first comment, the agent keeps running and the panel
 
 | | Chat | Terminal |
 | --- | --- | --- |
-| macOS | Worked on 2026-12-22, with an Orca 1.4 whose exact version was not noted. On 1.4.320 the answers the plugin reads were compared on 2026-12-25, without starting an agent | Worked on 2026-12-22, same version |
-| Windows | Opens a terminal instead, and says so | Not tried |
+| macOS | Worked on 2026-12-25, with Orca 1.4.320 on macOS 26.7.3 and Claude: one workspace, one agent, and the card text as the panel showed it | Worked on 2026-12-25, same versions and agent: one workspace, one agent, and the full card text |
+| Windows | Not tried; the plugin is written to open a terminal instead, and to say so | Not tried |
 | Linux | Not tried | Not tried |
 
 Chats are allowed on Orca 1.4.276 and later 1.4 versions (`TRIED` in `src/chat.ts`). Before allowing a new line
