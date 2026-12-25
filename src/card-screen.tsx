@@ -50,7 +50,8 @@ function ProjectFields() {
 function AgentFields() {
   const working = read(busy)
   const version = read(untried)
-  const unsure = typeof read(card)?.startUnsure === 'number'
+  const unsure = read(card)?.startUnsure ?? null
+  const mayStart = unsure === null || read(looked) === unsure
   return (
     <>
       <Select
@@ -92,20 +93,20 @@ function AgentFields() {
         disabled={working !== null}
         onChange={(value) => set(comment, value)}
       />
-      {unsure ? (
+      {unsure !== null ? (
         <>
           <Text tone="warning" size="sm">
             {t("An earlier start may have created a workspace. Look in Orca's sidebar before you start again.")}
           </Text>
           <Checkbox
             label={t('I looked: no agent works on this card')}
-            checked={read(looked)}
+            checked={mayStart}
             disabled={working !== null}
-            onChange={(value) => set(looked, value)}
+            onChange={(value) => set(looked, value ? unsure : null)}
           />
         </>
       ) : null}
-      <Button icon="play" disabled={working !== null || (unsure && !read(looked))} onPress={startAgent}>
+      <Button icon="play" disabled={working !== null || !mayStart} onPress={startAgent}>
         {t('Start agent')}
       </Button>
       {working ? (

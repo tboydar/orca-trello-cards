@@ -35,8 +35,8 @@ export const surface = atom<'chat' | 'terminal'>('surface', 'chat', { persist: '
 export const baseBranch = atom('')
 /** Whether to note the start on the card. Off for every card, since the whole board sees it. */
 export const comment = atom(false)
-/** The person says that no earlier start is at work on this card. */
-export const looked = atom(false)
+/** The unsure start of which the person says that no agent is at work. It says nothing of others. */
+export const looked = atom<number | null>(null)
 /** Stands for no list. Orca draws no Select that has an empty value among its options. */
 export const STAY = 'stay'
 /** What a report says and does: a link to the work, and the list the card goes to. */
@@ -102,6 +102,16 @@ function forgetAccount(): void {
   set(newCard, { listId: '', name: '', description: '' })
 }
 
+/** Signs out when the connection is really gone. What was said about the last action stays. */
+async function checkConnection(): Promise<void> {
+  const now = await plugin.request('session.get').catch(() => null)
+  if (now && !now.connected) {
+    const said = read(notice)
+    forgetAccount()
+    set(notice, said)
+  }
+}
+
 /** Runs one action at a time and shows its failure; answers whether it succeeded. */
 async function run(label: string, action: () => Promise<void>): Promise<boolean> {
   if (read(busy)) {
@@ -119,11 +129,8 @@ async function run(label: string, action: () => Promise<void>): Promise<boolean>
     const [first, ...rest] = (failure.message || 'Something went wrong.').split('\n')
     set(error, [t(first!), ...rest].join('\n'))
     if (failure.code === 'consent_required') {
-      // Orca uses this code too, so only a session that is really gone signs out.
-      const now = await plugin.request('session.get').catch(() => null)
-      if (now && !now.connected) {
-        forgetAccount()
-      }
+      // Orca uses this code too.
+      await checkConnection()
     }
     return false
   } finally {
@@ -232,6 +239,10 @@ export const refresh = () =>
     }
   })
 
+/** True when what was asked may have been done, although no answer came. */
+const isUnsure = ({ code }: { code?: string }) =>
+  ['unavailable', 'timeout', 'cancelled'].includes(code ?? '')
+
 /** Changes the open card, unless the person has left it meanwhile. */
 function changeCard(id: string, next: (now: CardDetail) => CardDetail): void {
   update(card, (now) => (now?.id === id ? next(now) : now))
@@ -311,7 +322,7 @@ export const openCard = (id: string) =>
     if (detail && !hasLeft(detail)) {
       set(cardTab, 'description')
       set(comment, false)
-      set(looked, false)
+      set(looked, null)
       newReport(detail.review)
       set(card, detail)
     }
@@ -325,11 +336,13 @@ export const createCard = async () => {
     return
   }
   await run('Adding card', async () => {
-    await plugin.request('card.create', { ...shown(), ...draft, listId }).catch(async (failure) => {
-      // It may be there although the answer was lost, so the board shows it before anyone tries again.
-      set(search, '')
-      set(onlyMine, false)
-      await fetchBoard().catch(() => undefined)
+    await plugin.request('card.create', { ...shown(), ...draft, listId }).catch(async (failure: { code?: string }) => {
+      if (isUnsure(failure)) {
+        // It may be there although the answer was lost, so the board shows it before anyone tries again.
+        set(search, '')
+        set(onlyMine, false)
+        await fetchBoard().catch(() => undefined)
+      }
       throw failure
     })
     // Keeps what was typed while the card was being added.
@@ -427,7 +440,7 @@ export const startAgent = () =>
         prompt: current.prompt,
         cardId: current.id,
         boardId: current.boardId,
-        looked: read(looked) ? current.startUnsure : null,
+        looked: read(looked),
         workspaceId: current.workspaceId,
         ...target,
         agent: read(startWith),
@@ -443,7 +456,7 @@ export const startAgent = () =>
       throw failure.code === 'timeout'
         ? new Error('This is taking long, and the workspace may still be on its way. Refresh in a moment.')
         : failure
-    }).finally(() => set(looked, false))
+    })
     changeCard(current.id, (now) => ({ ...now, workspaceId, agentPending: false, startUnsure: null }))
     const wanted = read(surface)
     if (existing) {
@@ -460,6 +473,7 @@ export const startAgent = () =>
     if (commented === false) {
       const missing = t('The comment may be missing. Look at the card in Trello.')
       set(notice, { text: `${read(notice)?.text ?? ''}\n${missing}`.trim(), tone: 'warning' })
+      await checkConnection()
     }
   })
 
@@ -484,7 +498,7 @@ export const report = () =>
     ).catch(async (failure: { code?: string }) => {
       // The comment may be there although the answer was lost, so it shows before anyone tries again.
       await reloadCard().catch(() => undefined)
-      if (failure.code === 'unavailable' || failure.code === 'timeout') {
+      if (isUnsure(failure)) {
         set(cardTab, 'comments')
       }
       throw failure
@@ -502,7 +516,7 @@ export const report = () =>
       set(lastMove, move)
     }
     // Shows the new comment, and where the card is. The comment is on it even when this fails.
-    await together(reloadCard(), ...(listId && !move ? [fetchBoard()] : [])).catch(() => undefined)
+    await together(reloadCard(), ...(listId && !move ? [fetchBoard()] : [])).catch(checkConnection)
   })
 
 export const openWorkspace = () =>

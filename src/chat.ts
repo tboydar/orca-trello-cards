@@ -191,10 +191,14 @@ async function ask(args: string[]): Promise<NonNullable<Reply['result']> | null>
     }
     return reply.result
   }
-  if (NOT_BEGUN.includes(reply.error?.code ?? '')) {
+  const { code = '', message = 'Orca gave no clear answer.', data } = reply.error ?? {}
+  // Orca's own word on this counts for more than what the code usually means.
+  if (data?.effectsApplied === true) {
+    throw new UnknownOutcome(message)
+  }
+  if (NOT_BEGUN.includes(code)) {
     return null
   }
-  const { code = '', message = 'Orca gave no clear answer.', data } = reply.error ?? {}
   const nothing =
     NOT_RUNNING.includes(code) || data?.effectsApplied === false || data?.requestSent === false
   throw nothing ? fail('action_failed', message) : new UnknownOutcome(message)
@@ -260,6 +264,12 @@ const LOOKS_BEFORE_WAKING = 3
 const LOOKS = 15
 /** What a chat holds besides messages once its agent does something. */
 const AT_WORK = ['tool', 'approval', 'question']
+type Entry = { kind?: string; role?: string; text?: string }
+/** Tool calls have a kind but often no role. A message without a role does not say who wrote it. */
+const byAgent = ({ kind = 'message', role }: Entry) =>
+  kind === 'message'
+    ? role === 'assistant'
+    : AT_WORK.includes(kind) && (!role || role === 'assistant')
 
 /** What a command that only reads or sends answers, or null when it fails. */
 async function result<T>(args: string[], timeout = LOOKUP_MS): Promise<T | null> {
@@ -303,7 +313,6 @@ export async function linkedReview(workspaceId: string): Promise<string | null> 
  * True once the agent is seen to work.
  */
 export async function wakeChat(workspaceId: string, prompt: string): Promise<boolean> {
-  type Entry = { kind?: string; role?: string; text?: string }
   const read = (id: string) =>
     result<{ state?: string; entries?: Entry[] }>(['agent', 'read', id])
   const listed = await result<{ agents?: { kind?: string; orcaSessionId?: string }[] }>([
@@ -324,8 +333,7 @@ export async function wakeChat(workspaceId: string, prompt: string): Promise<boo
     if (chat && entries[0]?.text?.trim() !== prompt.trim()) {
       return false
     }
-    // Tool calls have a kind but no role. A message without a role says nothing about who wrote it.
-    if (entries.some(({ kind, role }) => (role ? role === 'assistant' : AT_WORK.includes(kind ?? '')))) {
+    if (entries.some(byAgent)) {
       return true
     }
     // A chat that is starting has a state; one that was never started has none.

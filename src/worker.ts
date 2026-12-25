@@ -51,6 +51,10 @@ export default function activate(orca: OrcaWorkerApi): void {
     return result
   }
 
+  /** The token in a saved connection, also in one that is damaged. */
+  const tokenIn = (saved: string | null | undefined) =>
+    /"token"\s*:\s*"([\w-]{32,256})"/.exec(saved ?? '')?.[1] ?? null
+
   async function readSession(): Promise<Session | null> {
     const saved = await orca.secrets.get(SESSION)
     if (saved === undefined || saved === null) {
@@ -80,7 +84,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         if ((await orca.secrets.get(SESSION)) === saved) {
           await orca.secrets.delete(SESSION)
           // Nobody can disconnect it any more, so what is left of it is revoked here.
-          const token = /"token":"([\w-]{32,256})"/.exec(saved)?.[1]
+          const token = tokenIn(saved)
           if (token && !(await trello.revoke(token))) {
             orca.log('A damaged Trello connection was deleted, but could not be revoked.')
           }
@@ -101,7 +105,19 @@ export default function activate(orca: OrcaWorkerApi): void {
   const otherAccount = () =>
     fail('conflict', 'Another Trello account is connected by now. Refresh to see it.')
 
-  /** Asks Trello as the connected member, and forgets a token Trello no longer accepts. */
+  /** Forgets a token Trello no longer accepts. */
+  async function dropIfGone(error: unknown, token: string): Promise<void> {
+    if (error instanceof Error && 'tokenGone' in error && error.tokenGone) {
+      await inTurn(async () => {
+        // Someone may have connected again meanwhile.
+        if ((await readSession())?.token === token) {
+          await orca.secrets.delete(SESSION)
+        }
+      })
+    }
+  }
+
+  /** Asks Trello as the connected member. */
   async function asMember<T>(work: (now: Session) => Promise<T>, shown?: Shown): Promise<T> {
     const now = await session()
     // Another panel can have connected someone else, even while a workspace was being made.
@@ -111,14 +127,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     try {
       return await work(now)
     } catch (error) {
-      if (error instanceof Error && 'tokenGone' in error) {
-        await inTurn(async () => {
-          // Someone may have connected again meanwhile.
-          if ((await readSession())?.token === now.token) {
-            await orca.secrets.delete(SESSION)
-          }
-        })
-      }
+      await dropIfGone(error, now.token)
       throw error
     }
   }
@@ -157,17 +166,17 @@ export default function activate(orca: OrcaWorkerApi): void {
       const token = requireToken(input?.token)
       const member = await trello.me(token)
       const connectedAt = Date.now()
-      const before = await readSession()
+      const old = tokenIn(await orca.secrets.get(SESSION))
       await orca.secrets.set(SESSION, JSON.stringify({ token, member, connectedAt } satisfies Session))
       // Connected in another panel. Nothing here can use or revoke that token once it is replaced.
-      const oldLeft =
-        before !== null && before.token !== token && !(await trello.revoke(before.token))
+      const oldLeft = old !== null && old !== token && !(await trello.revoke(old))
       return { memberId: member.id, name: member.name, endsAt: endOf(connectedAt), oldLeft }
     })
   )
 
   orca.panels.handle('session.disconnect', (input) =>
     inTurn(async () => {
+      const token = tokenIn(await orca.secrets.get(SESSION))
       const now = await readSession()
       if (now && now.member.id !== input?.memberId) {
         // The person agreed to disconnect the account they see.
@@ -175,7 +184,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       }
       await orca.secrets.delete(SESSION)
       return {
-        revoked: now ? await trello.revoke(now.token) : true,
+        revoked: token ? await trello.revoke(token) : true,
         connectedAt: now?.connectedAt ?? null
       }
     })
@@ -344,7 +353,10 @@ export default function activate(orca: OrcaWorkerApi): void {
       // Not a failure as a whole: reporting again would add the comment again.
       return move(token, cardId, listId).then(
         (done) => ({ move: done, notMoved: null }),
-        (error: Error) => ({ move: null, notMoved: error.message })
+        async (error: Error) => {
+          await dropIfGone(error, token)
+          return { move: null, notMoved: error.message }
+        }
       )
     }, input)
   })
@@ -418,13 +430,14 @@ export default function activate(orca: OrcaWorkerApi): void {
       // Orca runs chats on this computer only.
       const link = linked ? ((await orca.storage.get(linkKey(cardId))) as Link) : null
       const hostId = link?.hostId ?? input.hostId ?? 'local'
+      // True while a chat is tried, so that no chat is woken for an agent in a terminal.
       let wantsChat = input.surface === 'chat' && hostId === 'local' && untried === null
       const save = async (id: string) => {
         await orca.storage.set(linkKey(cardId), { id, hostId } satisfies Link)
       }
       /** A chat Orca lost track of may only need waking. Null when it is not seen to work. */
       const woken = async (error: unknown, workspaceId: string) => {
-        if (!(error instanceof UnknownOutcome)) {
+        if (!wantsChat || !(error instanceof UnknownOutcome)) {
           return null
         }
         orca.log(`Orca lost track of the chat: ${error.message}`)
@@ -467,6 +480,7 @@ export default function activate(orca: OrcaWorkerApi): void {
           if (chat) {
             started = chat
           } else {
+            wantsChat = false
             await begun(
               orca.host.call('agent.launch', { workspaceId: linked, agent: input.agent, prompt })
             )
@@ -544,6 +558,7 @@ export default function activate(orca: OrcaWorkerApi): void {
           const { surface, promptSent } = chat
           return { workspaceId, existing: false, surface, promptSent }
         }
+        wantsChat = false
         const { workspaceId } = await begun(
           orca.host.call('workspace.create', {
             projectId: input.projectId,

@@ -66,10 +66,14 @@ export function shareable(url: string): string | null {
     return null
   }
   const { username, password, href, search, hash } = new URL(url)
-  const parts = [search, hash].flatMap((part) => part.slice(1).split('&'))
-  const secret = parts.some(
-    (part) => !ANCHOR.test(part) && (part.length >= LONG || KEY_NAME.test(part.split('=')[0]!))
-  )
+  let secret = false
+  for (const part of [search, hash].flatMap((text) => text.slice(1).split('&'))) {
+    // Its length as written, and its name as read, since either can be written in another way.
+    secret ||= part.length >= LONG && !ANCHOR.test(part)
+    new URLSearchParams(part).forEach((_value, name) => {
+      secret ||= KEY_NAME.test(name)
+    })
+  }
   return username || password || secret ? null : href
 }
 
@@ -220,7 +224,7 @@ export const trello = {
       '/members/me?fields=fullName'
     ).then((raw) => {
       // Checked before it replaces a connection that works.
-      if (typeof raw?.id !== 'string' || !raw.id || typeof raw.fullName !== 'string') {
+      if (typeof raw?.id !== 'string' || !ID.test(raw.id) || typeof raw.fullName !== 'string') {
         throw noAnswer()
       }
       return { id: raw.id, name: raw.fullName }

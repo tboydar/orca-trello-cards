@@ -121,7 +121,7 @@ def main():
             answered = False
             for _ in range(20):
                 out = subprocess.run(["orca", "agent", "read", agents[0]["orcaSessionId"], "--json"], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=30).stdout
-                answered = any(e["role"] == "assistant" if e.get("role") else e.get("kind") in ("tool", "approval", "question") for e in json.loads(out)["result"]["entries"])
+                answered = any(e.get("kind", "message") in ("message", "tool", "approval", "question") and (e.get("role") == "assistant" or not e.get("role") and e.get("kind", "message") != "message") for e in json.loads(out)["result"]["entries"])
                 if answered:
                     break
                 time.sleep(2)

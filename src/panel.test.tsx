@@ -642,6 +642,62 @@ test('opens no card with the choices of the one before', async () => {
   await shown.unmount()
 })
 
+test('signs out when Trello ends the connection while a start or a report is noted', async () => {
+  for (const what of ['Start agent', 'Add comment']) {
+    let gone = false
+    const host = mockHost({
+      requests: {
+        ...base,
+        'session.get': () => ({ connected: !gone, memberId: ids.me, name: 'Sam Lee', canStoreToken: true, endsAt: null }),
+        'card.get': () => {
+          if (gone) throw hostError('consent_required', 'Trello no longer accepts this connection. Connect again.')
+          return { ...detail, workspaceId: what === 'Start agent' ? null : 'w1' }
+        },
+        'card.start': () => {
+          gone = true
+          return { workspaceId: 'w1', existing: false, surface: 'chat', promptSent: true, commented: false }
+        },
+        'card.report': () => {
+          gone = true
+          return { move: null, notMoved: 'Trello no longer accepts this connection. Connect again.' }
+        }
+      }
+    })
+    const shown = await mount(panel, { host })
+    await shown.press({ type: 'ListItem', label: 'Fix login redirect' })
+    if (what === 'Add comment') await shown.toggle({ type: 'Collapsible', label: 'Report the work to Trello' })
+    await shown.press({ type: 'Button', text: what })
+    assert.ok(shown.find({ label: 'Trello token' }), what)
+    assert.equal(shown.find({ type: 'Button', text: 'Back to board' }), null)
+    // What was done is still said.
+    assert.ok(shown.find({ type: 'Callout', text: /The comment (may be missing|was added)/ }), what)
+    await shown.unmount()
+  }
+})
+
+test('a card that was surely not added leaves the filters alone', async () => {
+  let asked = 0
+  const host = mockHost({
+    requests: {
+      ...base,
+      'board.get': () => ((asked += 1), view),
+      'card.create': () => {
+        throw hostError('rate_limited', 'Trello is limiting requests. Try again in a few seconds.')
+      }
+    }
+  })
+  const shown = await mount(panel, { host })
+  await shown.toggle({ type: 'Checkbox', label: 'Only my cards' })
+  await shown.type({ label: 'Search cards' }, 'login')
+  await shown.toggle({ type: 'Collapsible', label: 'New card' })
+  await shown.type({ label: 'Title' }, 'Not added')
+  await shown.press({ type: 'Button', text: 'Add card' })
+  assert.equal(shown.valueOf({ label: 'Search cards' }), 'login')
+  assert.equal(shown.find({ type: 'Checkbox', label: 'Only my cards' })?.props.checked, true)
+  assert.equal(asked, 1)
+  await shown.unmount()
+})
+
 test('starts again after an unsure start only once the person has looked', async () => {
   const sent: (number | null)[] = []
   let startUnsure: number | null = 1
@@ -667,10 +723,18 @@ test('starts again after an unsure start only once the person has looked', async
     // Asked anew after each try.
     assert.ok(shown.find({ text: /earlier start may have created a workspace/ }))
     assert.equal(start()?.props.disabled, true)
+    if (n === 1) {
+      // Another panel starts in between, which this person has not looked for.
+      await shown.toggle(looked)
+      assert.equal(start()?.props.disabled, false)
+      startUnsure = 9
+      await shown.press({ type: 'IconButton', label: 'Refresh' })
+      assert.equal(start()?.props.disabled, true)
+    }
     await shown.toggle(looked)
     await shown.press({ type: 'Button', text: 'Start agent' })
   }
-  assert.deepEqual(sent, [1, 2])
+  assert.deepEqual(sent, [9, 2])
   assert.ok(shown.find({ type: 'Button', text: 'Open workspace' }))
   // It went well, but Orca does not list the workspace. That is a start nobody has looked for yet.
   startUnsure = 3
@@ -840,11 +904,22 @@ test('reminds only in the last week of a connection', async () => {
 })
 
 test('a workspace can be unlinked even while it opens fine, to start over', async () => {
+  let workspaceId: string | null = 'w1'
+  const sent: unknown[] = []
   const host = mockHost({
     requests: {
       ...base,
-      'card.get': { ...detail, workspaceId: 'w1' },
-      'card.unlink': { ok: true }
+      'projects.list': { projects: [...projects, { id: 'p2', hostId: 'local', name: 'api' }], truncated: false },
+      'card.get': () => ({ ...detail, workspaceId }),
+      'card.unlink': (input) => {
+        sent.push(input)
+        workspaceId = null
+        return { ok: true }
+      },
+      'card.start': (input) => {
+        sent.push([input.workspaceId, input.projectId, input.agent])
+        return { workspaceId: 'w2', existing: false, surface: 'chat', promptSent: true, commented: null }
+      }
     }
   })
   const shown = await mount(panel, { host })
@@ -852,8 +927,13 @@ test('a workspace can be unlinked even while it opens fine, to start over', asyn
   assert.ok(shown.find({ type: 'Button', text: 'Open workspace' }))
   assert.ok(shown.find({ text: /does not stop its agent/ }))
   await shown.press({ type: 'Button', text: 'Unlink workspace' })
-  assert.ok(shown.find({ type: 'Button', text: 'Start agent' }))
-  assert.ok(shown.find({ type: 'Select', label: 'Project' }))
+  assert.deepEqual(sent, [{ cardId: ids.card, workspaceId: 'w1' }])
+  // The worker has it that way too.
+  await shown.press({ type: 'IconButton', label: 'Refresh' })
+  await shown.select({ type: 'Select', label: 'Project' }, 'local|p2')
+  await shown.select({ type: 'Select', label: 'Agent' }, 'grok')
+  await shown.press({ type: 'Button', text: 'Start agent' })
+  assert.deepEqual(sent[1], [null, 'p2', 'grok'])
   await shown.unmount()
 })
 

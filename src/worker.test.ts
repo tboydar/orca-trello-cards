@@ -114,7 +114,7 @@ test('revokes a connection that another one replaces, but not the same one', asy
 })
 
 test('an account Trello does not describe replaces no connection that works', async () => {
-  for (const body of [null, {}, { id: ids.other }, { id: '', fullName: 'x' }, { fullName: 'x' }]) {
+  for (const body of [null, {}, { id: ids.other }, { id: 'unknown', fullName: 'x' }, { fullName: 'x' }]) {
     const seen = fakeTrello({ 'GET /members/me': { body } })
     const host = mockHost(signedIn())
     const worker = await mountWorker(main, { host })
@@ -122,6 +122,27 @@ test('an account Trello does not describe replaces no connection that works', as
     assert.equal((await worker.request('session.get')).connected, true)
     assert.ok(seen.every(({ init }) => init.method === 'GET'))
     await worker.deactivate()
+  }
+})
+
+test('a damaged connection still counts for the account that disconnects or replaces it', async () => {
+  const damaged = { secrets: { 'trello.session': JSON.stringify({ token, member: { id: ids.me } }) } }
+  const other = token.replace(/./, 'z')
+  for (const status of [200, 503]) {
+    const seen = fakeTrello({
+      'GET /members/me': { body: { id: ids.other, fullName: 'Someone else' } },
+      [`DELETE /tokens/${token}`]: { status, body: {} }
+    })
+    const gone = () => seen.filter(({ init }) => init.method === 'DELETE').length
+    let worker = await mountWorker(main, { host: mockHost(damaged) })
+    assert.equal((await worker.request('session.disconnect', { memberId: ids.me })).revoked, status === 200)
+    await worker.deactivate()
+    assert.equal(gone(), 1)
+    worker = await mountWorker(main, { host: mockHost(damaged) })
+    assert.equal((await worker.request('session.connect', { token: other })).oldLeft, status !== 200)
+    assert.equal((await worker.request('session.get')).connected, true)
+    await worker.deactivate()
+    assert.equal(gone(), 2)
   }
 })
 
@@ -505,7 +526,7 @@ test('reports the work with its branch and link, then moves the card', async () 
   seen = fakeTrello(answers)
   for (const bad of ['file:///etc', 'https://me:secret@example.com/pull/7', 'https://token@example.com/7',
     'https://example.com/7?access_token=x', 'https://example.com/7?a=1&api_key=x', 'https://example.com/7#id_token=x',
-    'https://example.com/7?authorization=x', 'https://example.com/7#Authorization=x', `https://example.com/7?ref=${token}`,
+    'https://example.com/7?authorization=x', 'https://example.com/7?%74oken=x', 'https://example.com/7#a=1&to%6ben=x', 'https://example.com/7#Authorization=x', `https://example.com/7?ref=${token}`,
     `https://example.com/7#${token}`, `https://example.com/7?${token}`,
     'https://example.com/7#q83vEjRW+eJq/83vEjRWeJo=', 'https://example.com/7?a=q83vEjRW%2BeJq%2F83vEj']) {
     await assert.rejects(worker.request('card.report', { ...report, link: bad }), /web address/)
@@ -544,6 +565,20 @@ test('offers no pull request link that holds a password', async () => {
   assert.equal((await worker.request('card.get', { ...me, cardId: ids.card })).review, null)
   url = 'https://example.com/pull/7?access_token=secret#key=secret'
   assert.equal((await worker.request('card.get', { ...me, cardId: ids.card })).review, 'https://example.com/pull/7')
+  await worker.deactivate()
+})
+
+test('a connection that ends between the comment and the move of a report is forgotten', async () => {
+  fakeTrello({
+    [`GET /cards/${ids.card}`]: { body: { idBoard: ids.board, idList: ids.todo, pos: 5 } },
+    [`POST /cards/${ids.card}/actions/comments`]: { body: { id: ids.other } },
+    [`PUT /cards/${ids.card}`]: { status: 401, body: 'invalid token' }
+  })
+  const host = mockHost({ ...signedIn(), results: { 'workspace.list': { workspaces: [], truncated: false } } })
+  const worker = await mountWorker(main, { host })
+  const { notMoved } = await worker.request('card.report', { ...me, cardId: ids.card, boardId: ids.board, workspaceId: null, link: '', listId: ids.doing })
+  assert.match(notMoved!, /no longer accepts/)
+  assert.equal((await worker.request('session.get')).connected, false)
   await worker.deactivate()
 })
 
@@ -816,7 +851,9 @@ test('falls back to a terminal only when no chat was begun', async () => {
   for (const [answer, creates] of [
     [null, 1],
     [refused('agent_launch_surface_unavailable'), 1],
-    [refused('runtime_timeout'), 0]
+    [refused('runtime_timeout'), 0],
+    // Orca says itself that something was done, whatever the code usually means.
+    [JSON.stringify({ ok: false, error: { code: 'invalid_argument', message: 'No.', data: { effectsApplied: true } } }), 0]
   ] as const) {
     runWith(() => answer)
     const host = startHost()
@@ -1081,6 +1118,8 @@ test('wakes a chat Orca saved but never started, once, and never starts another'
     // Orca's own words are not the agent's.
     ['system', 'system', 1, false],
     ['error', 'error', 1, false],
+    ['agent error', 'agent error', 1, false],
+    ['tool', 'tool', 0, true],
     ['odd', 'odd', 0, false]
   ] as const) {
     const host = startHost()
@@ -1106,7 +1145,7 @@ test('wakes a chat Orca saved but never started, once, and never starts another'
       if (what === 'agent read') {
         const user = { kind: 'message', role: 'user', text: now === 'other card' ? 'Something else' : prompt }
         return reply({
-          entries: now === 'answers' ? [user, { kind: 'message', role: 'assistant', text: 'On it.' }] : now === 'odd' ? [user, null] : now === 'system' ? [user, { kind: 'message', role: 'system', text: 'Ready.' }] : now === 'error' ? [user, { kind: 'error', text: 'No.' }] : [user],
+          entries: now === 'answers' ? [user, { kind: 'message', role: 'assistant', text: 'On it.' }] : now === 'odd' ? [user, null] : now === 'system' ? [user, { kind: 'message', role: 'system', text: 'Ready.' }] : now === 'error' ? [user, { kind: 'error', text: 'No.' }] : now === 'agent error' ? [user, { kind: 'error', role: 'assistant' }] : now === 'tool' ? [user, { kind: 'tool' }] : [user],
           ...(now === 'starting' ? { state: 'working' } : {})
         })
       }
@@ -1126,6 +1165,41 @@ test('wakes a chat Orca saved but never started, once, and never starts another'
     assert.equal(host.callsOf('workspace.create').length + host.callsOf('agent.launch').length, 0)
     const now = await worker.request('card.get', { ...me, cardId: ids.card })
     assert.deepEqual([now.workspaceId, now.agentPending], ['w9', false])
+    await worker.deactivate()
+  }
+})
+
+test('a terminal that was lost track of wakes no chat', async () => {
+  fakeTrello({ [`GET /cards/${ids.card}`]: { body: rawCard } })
+  const made = { id: 'w9', kind: 'worktree', name: 'trello-12-fix-login-redirect', path: '/x', branch: 'x', hostId: 'local', projectId: 'p1' }
+  const lost = () => {
+    throw hostError('timeout', 'No answer.')
+  }
+  const refused = JSON.stringify({ ok: false, error: { code: 'agent_launch_surface_unavailable', message: 'No.' } })
+  for (const [linked, surface] of [[true, 'terminal'], [false, 'terminal'], [true, 'chat'], [false, 'chat']] as const) {
+    // A silent chat of the same card may be there, and must be left alone.
+    const looks: string[] = []
+    runWith((args) => {
+      if (args[1] === 'list') looks.push(args.join(' '))
+      return args.includes('--surface') ? refused : null
+    })
+    const host = mockHost({
+      ...signedIn(),
+      storage: linked ? { [`workspace.${ids.card}`]: { id: 'w9', hostId: 'local' }, [`pending.${ids.card}`]: true } : {},
+      results: {
+        'workspace.list': { workspaces: linked ? [made] : [], truncated: false },
+        'project.list': { projects: [project], truncated: false }
+      }
+    })
+    host.respond('agent.launch', lost)
+    host.respond('workspace.create', () => {
+      host.respond('workspace.list', { workspaces: [made], truncated: false })
+      return lost()
+    })
+    const worker = await mountWorker(main, { host })
+    const { prompt } = await worker.request('card.get', { ...me, cardId: ids.card })
+    await assert.rejects(worker.request('card.start', { ...startInput, workspaceId: linked ? 'w9' : null, prompt, surface }), /could not confirm/)
+    assert.deepEqual(looks.filter((look) => look.startsWith('agent')), [])
     await worker.deactivate()
   }
 })
