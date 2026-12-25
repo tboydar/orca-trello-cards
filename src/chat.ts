@@ -62,17 +62,14 @@ export function isTried(version: string): boolean {
 }
 
 /**
- * The version of this Orca when chats were not tried on it, or an empty text when it does not say.
- * Null when nothing speaks against a chat, and also when there is no command to run at all.
+ * The version of this Orca when chats were not tried on it, or an empty text when it does not say, as
+ * where there is no command to ask. Null when nothing speaks against a chat.
  */
 export async function untriedOrca(): Promise<string | null> {
   const out = await cli.run(['status', '--json'], LOOKUP_MS)
-  if (out === null) {
-    return null
-  }
   let version: unknown
   try {
-    version = (JSON.parse(out) as { result?: { runtime?: { appVersion?: unknown } } }).result?.runtime
+    version = (JSON.parse(out ?? '') as { result?: { runtime?: { appVersion?: unknown } } }).result?.runtime
       ?.appVersion
   } catch {
     // No version, so not known to be tried.

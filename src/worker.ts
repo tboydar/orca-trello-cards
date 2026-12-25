@@ -34,6 +34,10 @@ type Session = {
 const endOf = (connectedAt: number | null) =>
   connectedAt === null ? null : connectedAt + TOKEN_DAYS * 24 * 60 * 60 * 1000
 
+/** Whether a text holds this id whole. One id can be the beginning of another. */
+const mentions = (text: string, id: string) =>
+  new RegExp(`(?<![\\w/-])${id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w/-]|\\.\\w)`).test(text)
+
 export default function activate(orca: OrcaWorkerApi): void {
   /** Cards being started, and the names of the workspaces being made for them. */
   const starting = new Set<string>()
@@ -149,7 +153,12 @@ export default function activate(orca: OrcaWorkerApi): void {
       const me = await trello.me(token)
       const member = { id: me.id, name: me.fullName }
       const connectedAt = Date.now()
+      const before = await readSession()
       await orca.secrets.set(SESSION, JSON.stringify({ token, member, connectedAt } satisfies Session))
+      // Connected in another panel. Nothing here can use or revoke that token once it is replaced.
+      if (before && before.token !== token && !(await trello.revoke(before.token))) {
+        orca.log('Trello could not be told to revoke the connection that was replaced.')
+      }
       return { memberId: member.id, name: member.name, endsAt: endOf(connectedAt) }
     })
   )
@@ -169,17 +178,19 @@ export default function activate(orca: OrcaWorkerApi): void {
     })
   )
 
-  orca.panels.handle('boards.list', () => asMember(({ token }) => trello.boards(token)))
+  orca.panels.handle('boards.list', (input) =>
+    asMember(({ token }) => trello.boards(token), input)
+  )
 
   orca.panels.handle('board.get', (input) => {
     const boardId = requireId(input?.boardId, 'board')
-    return asMember(({ token, member }) => trello.board(token, member.id, boardId))
+    return asMember(({ token, member }) => trello.board(token, member.id, boardId), input)
   })
 
   orca.panels.handle('card.get', async (input) => {
     const cardId = requireId(input?.cardId, 'card')
     const [card, linked, pending, tried] = await Promise.all([
-      asMember(({ token, member }) => trello.card(token, member.id, cardId)),
+      asMember(({ token, member }) => trello.card(token, member.id, cardId), input),
       linkedWorkspace(cardId),
       orca.storage.get(pendingKey(cardId)),
       orca.storage.get(triedKey(cardId))
@@ -558,10 +569,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         const madeId =
           told?.workspaceId ??
           here.find((workspace) => told?.path && workspace.path === told.path)?.id ??
-          // One id can be the beginning of another.
-          here
-            .filter((workspace) => message.includes(workspace.id))
-            .sort((a, b) => b.id.length - a.id.length)[0]?.id ??
+          here.find((workspace) => mentions(message, workspace.id))?.id ??
           (alike.length === 1 ? alike[0]!.id : null)
         const lookFirst = (reason: string) =>
           fail(
@@ -580,7 +588,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         })
         const chat = await woken(error, madeId)
         if (chat || !(error instanceof UnknownOutcome)) {
-          await settled()
+          await settledIn(madeId)
         }
         if (chat) {
           return chat

@@ -227,6 +227,10 @@ test('a report whose answer was lost shows the comments, and offers only what st
   await shown.type({ label: 'Pull request link' }, '', { replace: true })
   await shown.press({ type: 'IconButton', label: 'Refresh' })
   assert.equal(shown.valueOf({ label: 'Pull request link' }), '')
+  for (review of ['', 'https://github.com/a/b/pull/9']) {
+    await shown.press({ type: 'IconButton', label: 'Refresh' })
+    assert.equal(shown.valueOf({ label: 'Pull request link' }), '')
+  }
   await shown.unmount()
 })
 
@@ -573,6 +577,27 @@ test('a refusal from Orca itself does not sign out of Trello', async () => {
   await shown.unmount()
 })
 
+test('tries again with the agent that was tried first, though another list is shown then', async () => {
+  const sent: string[] = []
+  const host = mockHost({
+    requests: {
+      ...base,
+      'agents.installed': { agents: [{ id: 'grok', name: 'Grok', preferred: true }], untried: null },
+      'card.get': () => ({ ...detail, workspaceId: sent.length ? 'w1' : null, agentPending: sent.length > 0 }),
+      'card.start': ({ agent }) => {
+        sent.push(agent)
+        throw hostError('action_failed', 'The workspace is ready, but the agent did not start.')
+      }
+    }
+  })
+  const shown = await mount(panel, { host })
+  await shown.press({ type: 'ListItem', label: 'Fix login redirect' })
+  await shown.press({ type: 'Button', text: 'Start agent' })
+  await shown.press({ type: 'Button', text: 'Start agent' })
+  assert.deepEqual(sent, ['grok', 'grok'])
+  await shown.unmount()
+})
+
 test('starts again after an unsure start only once the person has looked', async () => {
   const sent: boolean[] = []
   let startUnsure = true
@@ -683,6 +708,27 @@ test('closes a card that has moved to another board, where other people would re
   at = ids.other
   await shown.press({ type: 'IconButton', label: 'Refresh' })
   assert.equal(shown.find({ type: 'Button', text: 'Back to board' }), null)
+  await shown.unmount()
+})
+
+test('shows the board again when it is unsure whether a card was added', async () => {
+  let cards = view.cards
+  const host = mockHost({
+    requests: {
+      ...base,
+      'board.get': () => ({ ...view, cards }),
+      'card.create': () => {
+        cards = [...cards, { ...view.cards[0]!, id: ids.other, number: 13, name: 'Added after all' }]
+        throw hostError('unavailable', 'No answer from Trello. Refresh to see if the card was added before you try again.')
+      }
+    }
+  })
+  const shown = await mount(panel, { host })
+  await shown.toggle({ type: 'Collapsible', label: 'New card' })
+  await shown.type({ label: 'Title' }, 'Added after all')
+  await shown.press({ type: 'Button', text: 'Add card' })
+  assert.ok(shown.find({ type: 'Callout', text: /No answer from Trello/ }))
+  assert.ok(shown.find({ type: 'ListItem', label: 'Added after all' }))
   await shown.unmount()
 })
 

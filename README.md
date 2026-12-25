@@ -102,7 +102,7 @@ If Trello does not take the first comment, the agent keeps running and the panel
 | | Chat | Terminal |
 | --- | --- | --- |
 | macOS | Worked on 2026-12-22, with an Orca 1.4 whose exact version was not noted. On 1.4.320 the answers the plugin reads were compared on 2026-12-25, without starting an agent | Worked on 2026-12-22, same version |
-| Windows | Not offered: opens a terminal | Not tried |
+| Windows | Opens a terminal instead, and says so | Not tried |
 | Linux | Not tried | Not tried |
 
 Chats are allowed on Orca 1.4.276 and later 1.4 versions (`TRIED` in `src/chat.ts`). Before allowing a new line

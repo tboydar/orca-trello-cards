@@ -41,6 +41,8 @@ export const looked = atom(false)
 export const STAY = 'stay'
 /** What a report says and does: a link to the work, and the list the card goes to. */
 export const reportLink = atom('')
+/** True once the person has changed the link, also to nothing. Until then it follows Orca. */
+export const linkTyped = atom(false)
 export const reportList = atom(STAY)
 /** The chosen list while the card can still go there. */
 export const reportTo = derived(() => {
@@ -64,7 +66,7 @@ const tell = (
   values?: Record<string, string | number>
 ) => set(notice, { text: t(text, values), tone })
 
-/** Goes with every request that writes, so nothing is done as an account the panel does not show. */
+/** Goes with every request to Trello, so none is made as an account the panel does not show. */
 const shown = () => ({ memberId: read(session)?.memberId ?? null })
 
 export const keyOf = (project: Project) => `${project.hostId ?? ''}|${project.id}`
@@ -131,7 +133,7 @@ async function run(label: string, action: () => Promise<void>): Promise<boolean>
 
 async function fetchBoard(): Promise<void> {
   const id = read(boardId)
-  const found = id ? await plugin.request('board.get', { boardId: id }) : null
+  const found = id ? await plugin.request('board.get', { ...shown(), boardId: id }) : null
   if (read(boardId) === id) {
     set(board, found)
   }
@@ -147,7 +149,7 @@ async function together(...parts: Promise<void>[]): Promise<void> {
 }
 
 async function fetchBoards(): Promise<void> {
-  const found = await plugin.request('boards.list')
+  const found = await plugin.request('boards.list', shown())
   set(boards, found)
   if (!found.some((item) => item.id === read(boardId))) {
     // The old board is gone, so nothing of it may show under the next one's name.
@@ -260,14 +262,13 @@ function hasLeft(fresh: CardDetail): boolean {
 async function reloadCard(): Promise<void> {
   const id = read(card)?.id
   if (id) {
-    const fresh = await plugin.request('card.get', { cardId: id })
+    const fresh = await plugin.request('card.get', { ...shown(), cardId: id })
     const now = read(card)
     if (now?.id === id && !hasLeft(fresh)) {
       set(card, fresh)
       if (now.workspaceId !== fresh.workspaceId) {
         newReport(fresh.review)
-      } else if (read(reportLink) === (now.review ?? '')) {
-        // Nobody changed what Orca suggested, so it follows Orca.
+      } else if (!read(linkTyped)) {
         set(reportLink, fresh.review ?? '')
       }
     }
@@ -276,6 +277,7 @@ async function reloadCard(): Promise<void> {
 
 function newReport(review: string | null): void {
   set(reportLink, review ?? '')
+  set(linkTyped, false)
   set(reportList, STAY)
 }
 
@@ -293,7 +295,7 @@ export const openCard = (id: string) =>
       set(lastMove, null)
     }
     await together(
-      plugin.request('card.get', { cardId: id }).then((detail) => {
+      plugin.request('card.get', { ...shown(), cardId: id }).then((detail) => {
         if (hasLeft(detail)) {
           return
         }
@@ -315,7 +317,11 @@ export const createCard = async () => {
     return
   }
   await run('Adding card', async () => {
-    await plugin.request('card.create', { ...shown(), ...draft, listId })
+    await plugin.request('card.create', { ...shown(), ...draft, listId }).catch(async (failure) => {
+      // It may be there although the answer was lost, so the board shows it before anyone tries again.
+      await fetchBoard().catch(() => undefined)
+      throw failure
+    })
     // Keeps what was typed while the card was being added.
     update(newCard, (now) => ({
       listId,
@@ -397,6 +403,8 @@ export const startAgent = () =>
     if (!current || (!project && !current.agentPending)) {
       return
     }
+    // Kept for another try, whose list of agents can be a different one.
+    set(agent, read(startWith))
     // No project is on screen for a workspace that is already there, so none is sent.
     const target =
       current.agentPending || !project

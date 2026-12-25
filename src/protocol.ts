@@ -50,7 +50,8 @@ export type Place = { listId: string; pos: number }
 export type Move = { cardId: string; from: Place; to: Place }
 export type Project = { id: string; hostId: string | null; name: string }
 
-/** The account the panel shows. Nothing is written as another one: `conflict` when it has changed. */
+/** The account the panel shows. Nothing is read or written as another one: `conflict` when it has
+ *  changed. */
 export type Shown = { memberId: string | null }
 
 declare module 'orca' {
@@ -67,9 +68,9 @@ declare module 'orca' {
      *  `connectedAt` then helps to find it among the account's applications. `conflict` when another
      *  account than `memberId` is connected by now. */
     'session.disconnect': { input: Shown; output: { revoked: boolean; connectedAt: number | null } }
-    'boards.list': { output: Board[] }
-    'board.get': { input: { boardId: string }; output: BoardView }
-    'card.get': { input: { cardId: string }; output: CardDetail }
+    'boards.list': { input: Shown; output: Board[] }
+    'board.get': { input: Shown & { boardId: string }; output: BoardView }
+    'card.get': { input: Shown & { cardId: string }; output: CardDetail }
     /** To the bottom of the list. Null when the card was in that list already; it then stays put. */
     'card.move': { input: Shown & { cardId: string; listId: string }; output: Move | null }
     /** Puts the card back; `conflict` when it is no longer where the move put it. */

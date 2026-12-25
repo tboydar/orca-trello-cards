@@ -6,7 +6,7 @@ import { dueText, isLate } from './board-screen'
 import { t } from './i18n'
 import type { CardDetail } from './protocol'
 import {
-  agent, agents, baseBranch, board, busy, card, cardTab, closeCard, comment, keyOf, looked, moreProjects, moveCard,
+  agent, agents, baseBranch, board, busy, card, cardTab, closeCard, comment, keyOf, linkTyped, looked, moreProjects, moveCard,
   openWorkspace, projectKey, projects, report, reportLink, reportList, reportTo, STAY, startAgent, startWith,
   surface, unlinkWorkspace, untried
 } from './state'
@@ -152,7 +152,10 @@ function Report() {
           placeholder={t('Optional')}
           value={read(reportLink)}
           disabled={working}
-          onChange={(value) => set(reportLink, value)}
+          onChange={(value) => {
+            set(reportLink, value)
+            set(linkTyped, true)
+          }}
         />
         <Select
           label={t('Then move the card to')}

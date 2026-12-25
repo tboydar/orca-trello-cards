@@ -55,8 +55,10 @@ export function isWebLink(url: string): boolean {
 const KEY_NAME = /token|secret|passw|pwd|key$|auth(?!ors?$)|sig$|signature|session|credential/i
 /** What such a value looks like, whatever it is called. */
 const KEY_VALUE = /^[\w.+/=~-]{24,}$/
+const ANCHOR = /^(issuecomment|discussion|pullrequestreview|note|diff)[-_]/
 
-/** A web address that can go on a card for all to see: none that holds a password or key. */
+/** A web address that can go on a card for all to see: none that shows a password or key. A path can
+ *  hold one too, which nothing can tell, so the person still sees the link before it is posted. */
 export function shareable(url: string): string | null {
   if (!isWebLink(url)) {
     return null
@@ -65,7 +67,9 @@ export function shareable(url: string): string | null {
   let secret = username !== '' || password !== ''
   for (const part of [searchParams, new URLSearchParams(hash.slice(1))]) {
     part.forEach((value, name) => {
-      secret ||= KEY_NAME.test(name) || KEY_VALUE.test(value)
+      // A part without a name reads as a name.
+      secret ||= KEY_NAME.test(name) || KEY_VALUE.test(value) ||
+        (KEY_VALUE.test(name) && !ANCHOR.test(name))
     })
   }
   return secret ? null : href
@@ -199,7 +203,7 @@ function toId(raw: { id?: unknown } | null): { id: string } {
 
 /** Undoing a move depends on both parts, so an answer without them is no answer. */
 function toPlace(raw: { idList?: unknown; pos?: unknown } | null): Place {
-  if (typeof raw?.idList !== 'string' || typeof raw.pos !== 'number') {
+  if (typeof raw?.idList !== 'string' || !raw.idList || typeof raw.pos !== 'number') {
     throw noAnswer()
   }
   return { listId: raw.idList, pos: raw.pos }
@@ -340,6 +344,7 @@ export const trello = {
   move: (token: string, cardId: string, listId: string, pos: number | 'bottom'): Promise<Place> =>
     call<object>(token, 'PUT', `/cards/${cardId}`, { idList: listId, pos }).then((raw) => {
       const place = toPlace(raw)
+      // Its place within the list is Trello's to adjust.
       if (place.listId !== listId) {
         throw noAnswer()
       }
