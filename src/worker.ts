@@ -3,7 +3,7 @@ import type { OrcaWorkerApi } from 'orca/worker'
 import { agentChoices } from './agents'
 import type { Move, Place, Shown } from './protocol'
 import {
-  ChangedAnswer, createWithChat, installedAgents, launchChat, linkedReview, UnknownOutcome, untriedOrca,
+  ChangedAnswer, cli, createWithChat, installedAgents, launchChat, linkedReview, UnknownOutcome, untriedOrca,
   wakeChat, type Started
 } from './chat'
 import { doneComment, startedComment } from './comment'
@@ -39,6 +39,15 @@ const mentions = (text: string, id: string) =>
   new RegExp(`(?<![\\w/-])${id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w/-]|\\.\\w)`).test(text)
 
 export default function activate(orca: OrcaWorkerApi): void {
+  /** Once, not each time the panel asks for the agents. */
+  let logged = ''
+  cli.log = (line) => {
+    if (line !== logged) {
+      logged = line
+      orca.log(line)
+    }
+  }
+
   /** Cards being started, and the names of the workspaces being made for them. */
   const starting = new Set<string>()
   const making = new Set<string>()

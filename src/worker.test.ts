@@ -966,11 +966,47 @@ test('lists the agents Orca reports, and none when the answer is no use', async 
   await worker.deactivate()
 })
 
-test('runs only the command of the Orca it lives in, and knows whether it ran', async () => {
-  assert.equal(commandPath('darwin', '/A/Resources'), '/A/Resources/bin/orca')
-  assert.equal(commandPath('linux', '/a'), '/a/bin/orca-ide')
-  assert.equal(commandPath('win32', 'C:/a'), null)
-  assert.equal(commandPath('darwin', undefined), null)
+test('finds the command in the Orca it lives in, however that names its folder', () => {
+  const none = {}
+  const named = { ORCA_APP_RESOURCES_PATH: '/B/Resources' }
+  // Electron names it.
+  assert.equal(commandPath({ platform: 'darwin', resourcesPath: '/A/Resources', env: none }), '/A/Resources/bin/orca')
+  assert.equal(commandPath({ platform: 'linux', resourcesPath: '/a', env: none }), '/a/bin/orca-ide')
+  assert.equal(commandPath({ platform: 'darwin', resourcesPath: '/A/Resources', env: named }), '/A/Resources/bin/orca')
+  // Orca 1.4.320 runs workers without Electron.
+  assert.equal(commandPath({ platform: 'darwin', env: named }), '/B/Resources/bin/orca')
+  assert.equal(commandPath({ platform: 'linux', env: named }), '/B/Resources/bin/orca-ide')
+  // Nobody does, or not in full.
+  assert.equal(commandPath({ platform: 'darwin', env: none }), null)
+  for (const folder of ['', 'Resources']) {
+    assert.equal(commandPath({ platform: 'darwin', env: { ORCA_APP_RESOURCES_PATH: folder } }), null, folder)
+  }
+  for (const from of [{ resourcesPath: 'C:/a', env: none }, { env: { ORCA_APP_RESOURCES_PATH: '/a' } }]) {
+    assert.equal(commandPath({ platform: 'win32', ...from }), null)
+  }
+})
+
+test('says once in the log why no command was run, without what it was given', async () => {
+  const worker = await mountWorker(main, { host: mockHost() })
+  let command: string | null = null
+  cli.run = (args) => runCommand(command, [...args, 'text of a card'])
+  const ask = async () => assert.deepEqual(await worker.request('agents.installed'), { agents: [], untried: '' })
+  await ask()
+  await ask()
+  assert.equal(worker.logs.length, 1)
+  assert.match(worker.logs[0]!, /^No Orca command to run/)
+  command = '/no/such/command'
+  await ask()
+  assert.deepEqual(worker.logs.slice(1), ["Orca's command could not be run (ENOENT): /no/such/command"])
+  // One that ran is not logged, whatever came of it.
+  command = '/usr/bin/false'
+  await ask()
+  assert.equal(worker.logs.length, 2)
+  assert.ok(!worker.logs.join().includes('text of a card'))
+  await worker.deactivate()
+})
+
+test('runs a command without a shell, and knows whether it ran', async () => {
   assert.equal(await runCommand(null, []), null)
   assert.equal(await runCommand('/no/such/command', []), null)
   const text = 'a "b" $(c) `d`; e'

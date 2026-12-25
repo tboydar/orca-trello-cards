@@ -82,36 +82,44 @@ export async function untriedOrca(): Promise<string | null> {
  * first there, and on Linux that name is a screen reader. None on Windows, where Orca's command is a
  * batch file, which cannot be given card text safely.
  */
-export function commandPath(platform: string, resources: string | undefined): string | null {
-  if (!resources || (platform !== 'darwin' && platform !== 'linux')) {
+export function commandPath({ platform, resourcesPath, env }: typeof process): string | null {
+  // Orca's plugin API names neither the command nor its folder. The variable is Orca's own, so it can change.
+  const resources = resourcesPath || env.ORCA_APP_RESOURCES_PATH
+  if (!resources?.startsWith('/') || (platform !== 'darwin' && platform !== 'linux')) {
     return null
   }
   return `${resources}/bin/${platform === 'linux' ? 'orca-ide' : 'orca'}`
 }
 
-/** Never through a shell: the arguments hold card text. Null only when nothing was run. */
+/** Never through a shell, nor in the log: the arguments hold card text. Null only when nothing was run. */
 export async function runCommand(
   command: string | null,
   args: string[],
   timeout = 0
 ): Promise<string | null> {
   if (!command) {
+    cli.log('No Orca command to run: Orca did not name its folder, or this is Windows. Agents start in a terminal.')
     return null
   }
   const { execFile } = await import('node:child_process')
   return new Promise((resolve) => {
-    const child = execFile(command, args, { maxBuffer: 16 * 1024 * 1024, timeout }, (_error, stdout) =>
+    const child = execFile(command, args, { maxBuffer: 16 * 1024 * 1024, timeout }, (error, stdout) => {
       // Without a process id it never ran. Anything after that may have had effects.
-      resolve(child.pid === undefined ? null : stdout)
-    )
+      if (child.pid === undefined) {
+        cli.log(`Orca's command could not be run (${(error as { code?: string } | null)?.code}): ${command}`)
+        resolve(null)
+      } else {
+        resolve(stdout)
+      }
+    })
   })
 }
 
-/** Replaced in tests. */
+/** Replaced in tests, and `log` by the worker. */
 export const cli = {
+  log: (_line: string): void => undefined,
   /** `timeout` in milliseconds. A command that is cut off gives no answer, though it ran. */
-  run: (args: string[], timeout?: number) =>
-    runCommand(commandPath(process.platform, process.resourcesPath), args, timeout),
+  run: (args: string[], timeout?: number) => runCommand(commandPath(process), args, timeout),
   wait: (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 }
 
