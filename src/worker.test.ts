@@ -531,6 +531,8 @@ test('storage that fails neither blocks the next start nor offers a second agent
     [{}, `set ${pending}`, /disk full/, 0, 0, [null, false], 1],
     // The agent runs, so the card counts as started.
     [{}, `set ${link}`, /could not confirm/, 1, 0, ['w1', false], 1],
+    // Not even that can be saved, so the person is told to look before starting again.
+    [{}, `set ${link}`, /before you start again/, 1, 0, [null, false], 2],
     // Refused before the launch, so trying again is safe.
     [{ [link]: ready, [pending]: true }, `delete ${pending}`, /disk full/, 0, 0, ['w', true], 3]
   ] as const) {
@@ -550,13 +552,19 @@ test('storage that fails neither blocks the next start nor offers a second agent
     const worker = await mountWorker(main, { host })
     const { prompt } = await worker.request('card.get', { cardId: ids.card })
     const input = { ...startInput, workspaceId: after[0] === 'w' ? 'w' : null, prompt }
-    for (let n = 0; n < times; n += 1) {
+    // The link is written twice within one start.
+    const tries = fails === `set ${link}` ? 1 : times
+    for (let n = 0; n < tries; n += 1) {
       await assert.rejects(worker.request('card.start', input), says)
     }
     assert.equal(host.callsOf('workspace.create').length, made, fails)
     assert.equal(host.callsOf('agent.launch').length, launched, fails)
     const now = await worker.request('card.get', { cardId: ids.card })
     assert.deepEqual([now.workspaceId, now.agentPending], [...after], fails)
+    if (after[0] === null && made) {
+      await worker.deactivate()
+      continue
+    }
     // Storage works again: at most one agent in all.
     await worker.request('card.start', input)
     assert.equal(host.callsOf('workspace.create').length + host.callsOf('agent.launch').length, 1, fails)
@@ -734,7 +742,9 @@ test('takes only an answer that names the launch for a started chat, and never s
     [false, ok(identity)],
     [false, ok({ ...identity, launch: { outcome: { kind: 'window' } } })],
     [true, ok(false)],
-    [false, ok({ ...identity, launch: { worktreeId: 5, outcome: { kind: 'structured' } } })],
+    [false, ok({ launch: { worktreeId: 5, outcome: { kind: 'structured' } } })],
+    [false, ok({ worktree: 5, launch: 'yes' })],
+    [false, JSON.stringify({ ok: false, error: { code: 5, message: {} } })],
     [true, JSON.stringify({ ok: true })],
     [true, ok({ outcome: {} })]
   ] as const) {
@@ -763,6 +773,40 @@ test('takes only an answer that names the launch for a started chat, and never s
     assert.equal(now.agentPending, false, `${linked} ${out}`)
     assert.equal(calls.filter((call) => call === 'worktree create' || call === 'agent launch').length, 1)
     assert.equal(host.callsOf('workspace.create').length + host.callsOf('agent.launch').length, 0)
+    await worker.deactivate()
+  }
+})
+
+test('keeps the workspace an odd answer names, and never takes the one of another card', async () => {
+  fakeTrello({ [`GET /cards/${ids.card}`]: { body: rawCard } })
+  const ok = (result: unknown) => JSON.stringify({ ok: true, result })
+  const odd = { outcome: { kind: 'window' } }
+  const row = { id: 'w9', kind: 'worktree', name: 'x', path: '/x', branch: 'x', hostId: 'local', projectId: 'p1' }
+  const name = 'trello-12-fix-login-redirect'
+  for (const [answer, listed, linked] of [
+    // Named by its identity, or by its path, whatever it is called.
+    [ok({ worktree: { identity: { key: 'n1' } }, launch: odd }), [], 'identity:n1'],
+    [ok({ launch: { ...odd, worktreeId: 'r1::/x' } }), [row], 'w9'],
+    // Named by nothing but what the plugin asked for.
+    [ok({}), [{ ...row, name }], 'w9'],
+    [ok({}), [{ ...row, branch: `refs/heads/me/${name}-2` }], 'w9'],
+    [ok({}), [{ ...row, name: `${name}-again` }], null]
+  ] as const) {
+    const host = startHost()
+    let made = false
+    runWith((args) => {
+      made ||= args[0] === 'worktree'
+      return args[0] === 'worktree' ? answer : null
+    })
+    host.respond('workspace.list', () => ({ workspaces: made ? [...listed] : [], truncated: false }))
+    const worker = await mountWorker(main, { host })
+    const { prompt } = await worker.request('card.get', { cardId: ids.card })
+    await assert.rejects(
+      worker.request('card.start', { ...startInput, prompt, surface: 'chat' }),
+      linked ? /does not know/ : /before you start again/
+    )
+    const saved = host.data().storage[`workspace.${ids.card}`] as { id: string } | undefined
+    assert.equal(saved?.id ?? null, linked)
     await worker.deactivate()
   }
 })

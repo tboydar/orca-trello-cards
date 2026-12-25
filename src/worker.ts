@@ -483,26 +483,35 @@ export default function activate(orca: OrcaWorkerApi): void {
         const message = String((error as Error).message)
         const now = await orca.host.call('workspace.list').catch(() => null)
         const added = (now?.workspaces ?? []).filter((workspace) => !before.has(workspace.id))
+        // The whole name, as another card's can begin with it. Orca may put a prefix or a number to it.
+        const named = new RegExp(`(^|/)${name}(-\\d+)?$`)
         const alike = added.filter(
           (workspace) =>
             workspace.projectId === input.projectId &&
             (workspace.hostId ?? 'local') === hostId &&
-            `${workspace.name} ${workspace.branch}`.includes(name)
+            (named.test(workspace.name) || named.test(workspace.branch ?? ''))
         )
-        const made =
-          added.find((workspace) => message.includes(workspace.id)) ??
-          (alike.length === 1 ? alike[0] : undefined)
-        if (!made) {
+        const told = error instanceof UnknownOutcome ? error.made : null
+        const madeId =
+          told?.workspaceId ??
+          (told && added.find((workspace) => workspace.path === told.path)?.id) ??
+          added.find((workspace) => message.includes(workspace.id))?.id ??
+          (alike.length === 1 ? alike[0]!.id : null)
+        const lookFirst = (reason: string) =>
+          fail(
+            'action_failed',
+            `A workspace may have been created. Look in Orca's sidebar before you start again.\n${reason.slice(0, 300)}`
+          )
+        if (!madeId) {
           if (!now || now.truncated || error instanceof UnknownOutcome) {
-            throw fail(
-              'action_failed',
-              `A workspace may have been created. Look in Orca's sidebar before you start again.\n${message.slice(0, 300)}`
-            )
+            throw lookFirst(message)
           }
           throw error
         }
-        await save(made.id)
-        const chat = await woken(error, made.id)
+        await save(madeId).catch((failure: Error) => {
+          throw lookFirst(failure.message)
+        })
+        const chat = await woken(error, madeId)
         if (chat) {
           return chat
         }

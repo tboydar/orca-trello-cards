@@ -29,7 +29,10 @@ const ASK_AGAIN = 3
 const LOOKUP_MS = 10_000
 
 /** Thrown when the agent may be running, so nobody may start it afresh. */
-export class UnknownOutcome extends Error {}
+export class UnknownOutcome extends Error {
+  /** The workspace it would be in, as far as the answer told. */
+  made: { workspaceId: string | null; path: string } | null = null
+}
 
 /** The same, because the answer has a form this file was not written for: Orca itself has changed. */
 export class ChangedAnswer extends UnknownOutcome {
@@ -130,7 +133,8 @@ function parse(out: string): Reply {
   } catch {
     throw new ChangedAnswer()
   }
-  if (typeof reply?.ok !== 'boolean') {
+  // A refusal has to say which one it is, or it could be one that came after the start.
+  if (typeof reply?.ok !== 'boolean' || (!reply.ok && typeof reply.error?.code !== 'string')) {
     throw new ChangedAnswer()
   }
   return reply
@@ -221,11 +225,17 @@ async function create(
   }
   const key = result.worktree?.identity?.key
   // The agent can be running while Orca could not read the workspace back; its path still names it.
-  const path = result.launch?.worktreeId?.split('::').slice(1).join('::') ?? ''
-  if (!key && !path) {
+  const id = result.launch?.worktreeId
+  const path = typeof id === 'string' ? id.split('::').slice(1).join('::') : ''
+  const made = { workspaceId: typeof key === 'string' && key ? `identity:${key}` : null, path }
+  if (!made.workspaceId && !path) {
     throw new ChangedAnswer()
   }
-  return { ...startedBy(result.launch), workspaceId: key ? `identity:${key}` : null, path }
+  try {
+    return { ...startedBy(result.launch), ...made }
+  } catch (error) {
+    throw Object.assign(error as UnknownOutcome, { made })
+  }
 }
 
 export const launchChat = (workspaceId: string, agent: string, prompt: string) =>
