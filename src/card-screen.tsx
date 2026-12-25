@@ -6,18 +6,9 @@ import { dueText, isLate } from './board-screen'
 import { t } from './i18n'
 import type { CardDetail } from './protocol'
 import {
-  agent, baseBranch, board, busy, card, cardTab, closeCard, keyOf, moreProjects, moveCard, openWorkspace,
-  projectKey, projects, startAgent, surface, unlinkWorkspace
+  agent, agents, baseBranch, board, busy, card, cardTab, closeCard, keyOf, moreProjects, moveCard,
+  openWorkspace, projectKey, projects, startAgent, startWith, surface, unlinkWorkspace
 } from './state'
-
-const AGENTS = [
-  { value: 'claude', label: 'Claude Code' },
-  { value: 'codex', label: 'Codex' },
-  { value: 'gemini', label: 'Gemini CLI' },
-  { value: 'cursor', label: 'Cursor' },
-  { value: 'copilot', label: 'GitHub Copilot' },
-  { value: 'opencode', label: 'OpenCode' }
-]
 
 function ProjectFields() {
   const working = read(busy) !== null
@@ -61,9 +52,9 @@ function AgentFields() {
     <>
       <Select
         label={t('Agent')}
-        value={read(agent)}
+        value={read(startWith)}
         disabled={working !== null}
-        options={AGENTS}
+        options={read(agents).map(({ id, name }) => ({ value: id, label: name }))}
         onChange={(value) => set(agent, value)}
       />
       <Select

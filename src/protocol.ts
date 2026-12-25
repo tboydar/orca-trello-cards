@@ -36,6 +36,8 @@ export type CardDetail = Card & {
   /** The workspace started from this card, while it still exists. */
   workspaceId: string | null
 }
+/** `preferred` marks the default agent chosen in Orca's settings. */
+export type AgentChoice = { id: string; name: string; preferred: boolean }
 /** A move that can be taken back: where the card was, and the list it went to. */
 export type Move = { cardId: string; from: { listId: string; pos: number }; to: string }
 export type Project = { id: string; hostId: string | null; name: string }
@@ -63,6 +65,8 @@ declare module 'orca' {
     }
     /** `truncated` when Orca has more projects than it listed. */
     'projects.list': { output: { projects: Project[]; truncated: boolean } }
+    /** The agents Orca can start on this computer; none when it cannot tell. */
+    'agents.installed': { output: AgentChoice[] }
     'card.start': {
       input: { cardId: string; projectId: string; hostId: string | null; agent: string; baseBranch?: string; prompt: string; surface: 'chat' | 'terminal' }
       /** `conflict` when the card changed after `prompt` was read. */

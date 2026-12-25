@@ -342,6 +342,23 @@ test('keeps a running agent when Orca cannot read its workspace back, and says i
   await worker.deactivate()
 })
 
+test('lists the agents Orca reports, and none when the answer is no use', async () => {
+  const worker = await mountWorker(main, { host: mockHost() })
+  const listed = async (out: string | null) => {
+    cli.run = async (args) => (assert.deepEqual(args, ['agent', 'installed', '--json']), out)
+    return worker.request('agents.installed')
+  }
+  const found = [{ id: 'grok', name: 'Grok', default: true }, { id: 'pi' }, { name: 'No id' }]
+  assert.deepEqual(await listed(JSON.stringify({ ok: true, result: { agents: found } })), [
+    { id: 'grok', name: 'Grok', preferred: true },
+    { id: 'pi', name: 'pi', preferred: false }
+  ])
+  for (const out of [null, '', '{"ok":false}', '{"ok":true}', '{"ok":true,"result":{"agents":{}}}']) {
+    assert.deepEqual(await listed(out), [], String(out))
+  }
+  await worker.deactivate()
+})
+
 test('runs only the command of the Orca it lives in, and knows whether it ran', async () => {
   assert.equal(commandPath('darwin', '/A/Resources'), '/A/Resources/bin/orca')
   assert.equal(commandPath('linux', '/a'), '/a/bin/orca-ide')
@@ -351,6 +368,7 @@ test('runs only the command of the Orca it lives in, and knows whether it ran', 
   assert.equal(await runCommand('/no/such/command', []), null)
   const text = 'a "b" $(c) `d`; e'
   assert.equal(await runCommand('/bin/echo', [text]), `${text}\n`)
+  assert.equal(await runCommand('/bin/sleep', ['5'], 50), '')
   // It ran and died: what it did is unknown, so this is not "nothing was run".
   assert.equal(await runCommand('/bin/sh', ['-c', 'kill -9 $$']), '')
 })

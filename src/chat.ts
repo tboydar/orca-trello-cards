@@ -1,3 +1,4 @@
+import type { AgentChoice } from './protocol'
 import { fail } from './trello'
 
 /** Orca's plugin API always starts agents in a terminal; its command line can start a chat. */
@@ -41,13 +42,17 @@ export function commandPath(platform: string, resources: string | undefined): st
 }
 
 /** Never through a shell: the arguments hold card text. Null only when nothing was run. */
-export async function runCommand(command: string | null, args: string[]): Promise<string | null> {
+export async function runCommand(
+  command: string | null,
+  args: string[],
+  timeout = 0
+): Promise<string | null> {
   if (!command) {
     return null
   }
   const { execFile } = await import('node:child_process')
   return new Promise((resolve) => {
-    const child = execFile(command, args, { maxBuffer: 16 * 1024 * 1024 }, (_error, stdout) =>
+    const child = execFile(command, args, { maxBuffer: 16 * 1024 * 1024, timeout }, (_error, stdout) =>
       // Without a process id it never ran. Anything after that may have had effects.
       resolve(child.pid === undefined ? null : stdout)
     )
@@ -56,7 +61,9 @@ export async function runCommand(command: string | null, args: string[]): Promis
 
 /** Replaced in tests. */
 export const cli = {
-  run: (args: string[]) => runCommand(commandPath(process.platform, process.resourcesPath), args),
+  /** `timeout` in milliseconds, for commands that only read; none by default. */
+  run: (args: string[], timeout?: number) =>
+    runCommand(commandPath(process.platform, process.resourcesPath), args, timeout),
   wait: (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 }
 
@@ -156,20 +163,35 @@ export async function launchChat(
   return result ? startedBy(result.outcome ? result : result.launch) : null
 }
 
+/** For questions the panel can do without. */
+const LOOKUP_MS = 10_000
 const LOOK_EVERY_MS = 1_500
 /** Looks at a silent chat before it is woken, and in all. */
 const LOOKS_BEFORE_WAKING = 3
 const LOOKS = 15
 
 /** What a command that only reads or sends answers, or null when it fails. */
-async function result<T>(args: string[]): Promise<T | null> {
-  const out = await cli.run([...args, '--json'])
+async function result<T>(args: string[], timeout?: number): Promise<T | null> {
+  const out = await cli.run([...args, '--json'], timeout)
   try {
     const reply = JSON.parse(out ?? '') as { ok: boolean; result?: T }
     return reply.ok ? (reply.result ?? null) : null
   } catch {
     return null
   }
+}
+
+/** The agents Orca can start on this computer. Orca's plugin API does not list them. */
+export async function installedAgents(): Promise<AgentChoice[]> {
+  const found = await result<{ agents?: { id?: string; name?: string; default?: boolean }[] }>(
+    ['agent', 'installed'],
+    LOOKUP_MS
+  )
+  return (Array.isArray(found?.agents) ? found.agents : []).flatMap(({ id, name, default: preferred }) =>
+    typeof id === 'string' && id
+      ? [{ id, name: typeof name === 'string' && name ? name : id, preferred: preferred === true }]
+      : []
+  )
 }
 
 /**

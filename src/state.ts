@@ -1,6 +1,7 @@
 import { atom, derived, plugin, read, set, shell, update } from 'orca'
+import { agentChoices, chosenAgent } from './agents'
 import { dateText, t } from './i18n'
-import type { Board, BoardView, CardDetail, Move, Project } from './protocol'
+import type { AgentChoice, Board, BoardView, CardDetail, Move, Project } from './protocol'
 import { API_KEY } from './trello'
 
 type Session = {
@@ -22,7 +23,9 @@ export const projects = atom<Project[]>([])
 export const moreProjects = atom(false)
 /** `hostId|projectId`: the same project id can exist on two hosts. */
 export const projectKey = atom('projectKey', '', { persist: 'plugin' })
+/** The agent chosen last. `startWith` is the one a start would use now. */
 export const agent = atom('agent', 'claude', { persist: 'plugin' })
+const installed = atom<AgentChoice[]>([])
 /** Empty means the project's own default. Not kept: it belongs to one project. */
 /** Where a new agent opens. */
 export const surface = atom<'chat' | 'terminal'>('surface', 'chat', { persist: 'plugin' })
@@ -44,6 +47,14 @@ const tell = (
 ) => set(notice, { text: t(text, values), tone })
 
 export const keyOf = (project: Project) => `${project.hostId ?? ''}|${project.id}`
+const chosenProject = () => read(projects).find((item) => keyOf(item) === read(projectKey))
+
+export const agents = derived(() => {
+  // The panel does not know which host a workspace that is already there is on.
+  const here = !read(card)?.agentPending && (chosenProject()?.hostId ?? 'local') === 'local'
+  return agentChoices(read(installed), here)
+})
+export const startWith = derived(() => chosenAgent(read(agents), read(agent)))
 
 export const visibleCards = derived(() => {
   const words = read(search).trim().toLowerCase()
@@ -165,7 +176,7 @@ export const refresh = () =>
     set(lastMove, null)
     await fetchBoards()
     if (read(card)) {
-      await Promise.all([reloadCard(), fetchProjects()])
+      await Promise.all([reloadCard(), fetchChoices()])
     }
   })
 
@@ -174,8 +185,14 @@ function changeCard(id: string, next: (now: CardDetail) => CardDetail): void {
   update(card, (now) => (now?.id === id ? next(now) : now))
 }
 
-async function fetchProjects(): Promise<void> {
-  const { projects: found, truncated } = await plugin.request('projects.list')
+/** Everything the start form offers. */
+async function fetchChoices(): Promise<void> {
+  const [{ projects: found, truncated }, agentsFound] = await Promise.all([
+    plugin.request('projects.list'),
+    // Without the list the form offers the usual agents.
+    plugin.request('agents.installed').catch(() => [])
+  ])
+  set(installed, agentsFound)
   set(projects, found)
   set(moreProjects, truncated)
   if (!found.some((project) => keyOf(project) === read(projectKey))) {
@@ -206,7 +223,7 @@ export const openCard = (id: string) =>
     set(lastMove, null)
     const [detail] = await Promise.all([
       plugin.request('card.get', { cardId: id }),
-      fetchProjects()
+      fetchChoices()
     ])
     set(cardTab, 'description')
     set(card, detail)
@@ -287,7 +304,7 @@ export const undoMove = () =>
 export const startAgent = () =>
   run(read(card)?.agentPending ? 'Starting agent' : 'Creating workspace', async () => {
     const current = read(card)
-    const project = read(projects).find((item) => keyOf(item) === read(projectKey))
+    const project = chosenProject()
     if (!current || (!project && !current.agentPending)) {
       return
     }
@@ -298,7 +315,7 @@ export const startAgent = () =>
         : { projectId: project.id, hostId: project.hostId, baseBranch: read(baseBranch) }
     const { workspaceId, existing, surface: opened, promptSent } = await plugin.request(
       'card.start',
-      { prompt: current.prompt, cardId: current.id, ...target, agent: read(agent), surface: read(surface) },
+      { prompt: current.prompt, cardId: current.id, ...target, agent: read(startWith), surface: read(surface) },
       // Creating a worktree also runs the project's setup.
       { timeoutMs: 120_000 }
     ).catch(async (failure: { code?: string }) => {

@@ -1,6 +1,8 @@
 import type { OrcaWorkerApi } from 'orca/worker'
 import './protocol'
-import { createWithChat, launchChat, UnknownOutcome, wakeChat, type Started } from './chat'
+import {
+  createWithChat, installedAgents, launchChat, UnknownOutcome, wakeChat, type Started
+} from './chat'
 import { cardPrompt, workspaceName } from './prompt'
 import { fail, requireId, requireToken, trello } from './trello'
 
@@ -216,6 +218,8 @@ export default function activate(orca: OrcaWorkerApi): void {
       truncated
     }
   })
+
+  orca.panels.handle('agents.installed', () => installedAgents())
 
   orca.panels.handle('card.start', async (input, { signal }) => {
     const cardId = requireId(input?.cardId, 'card')

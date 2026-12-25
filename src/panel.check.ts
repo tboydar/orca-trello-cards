@@ -1,12 +1,13 @@
 import { defineCheck } from 'orca/testing'
-import { boards, detail, ids, projects, showcase, showcaseCard, view } from './fixtures'
+import { agents, boards, detail, ids, projects, showcase, showcaseCard, view } from './fixtures'
 
 const connected = {
   'session.get': { connected: true, name: 'Sam Lee', canStoreToken: true, endsAt: null },
   'boards.list': boards,
   'board.get': view,
   'card.get': detail,
-  'projects.list': { projects, truncated: false }
+  'projects.list': { projects, truncated: false },
+  'agents.installed': agents
 }
 export default defineCheck({
   disconnected: { results: { 'secrets.protection': { status: 'os-keyring' } } },

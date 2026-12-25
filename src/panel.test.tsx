@@ -1,5 +1,5 @@
 import { assert, hostError, mockHost, mount, test } from 'orca/testing'
-import { boards, detail, ids, projects, token, view } from './fixtures'
+import { agents, boards, detail, ids, projects, token, view } from './fixtures'
 import * as panel from './panel'
 
 const base = {
@@ -7,7 +7,8 @@ const base = {
   'boards.list': boards,
   'board.get': view,
   'card.get': detail,
-  'projects.list': { projects, truncated: false }
+  'projects.list': { projects, truncated: false },
+  'agents.installed': agents
 }
 
 const moved = { cardId: ids.card, from: { listId: ids.todo, pos: 16384 }, to: ids.doing }
@@ -115,6 +116,56 @@ test('an undo that failed can be tried again, unless the card has moved on', asy
     assert.equal(shown.find({ type: 'Button', text: 'Undo move' }) !== null, stays)
     await shown.unmount()
   }
+})
+
+test('offers the agents Orca has, and the usual ones when it cannot tell or the project is elsewhere', async () => {
+  const usual = ['claude', 'codex', 'gemini', 'cursor', 'copilot', 'opencode']
+  const grok = { id: 'grok', name: 'Grok', preferred: true }
+  const away = [{ id: 'p2', hostId: 'ssh:box', name: 'api' }]
+  for (const [found, where, offered, picked] of [
+    [agents, projects, ['claude', 'grok'], 'claude'],
+    // Without the last choice, Orca's own default is taken.
+    [[{ ...grok, id: 'pi', preferred: false }, grok], projects, ['pi', 'grok'], 'grok'],
+    [[], projects, usual, 'claude'],
+    [[grok], away, ['grok', ...usual], 'claude']
+  ] as const) {
+    const sent: { agent: string }[] = []
+    const host = mockHost({
+      requests: {
+        ...base,
+        'agents.installed': [...found],
+        'projects.list': { projects: [...where], truncated: false },
+        'card.start': (input) => (sent.push(input), { workspaceId: 'w1', existing: false, surface: 'chat', promptSent: true })
+      }
+    })
+    const shown = await mount(panel, { host })
+    await shown.press({ type: 'ListItem', label: 'Fix login redirect' })
+    const { options, value } = shown.find({ type: 'Select', label: 'Agent' })!.props as {
+      options: { value: string }[]
+      value: string
+    }
+    assert.deepEqual(options.map((option) => option.value), offered)
+    assert.equal(value, picked)
+    await shown.press({ type: 'Button', text: 'Start agent' })
+    assert.equal(sent[0]!.agent, picked)
+    await shown.unmount()
+  }
+})
+
+test('opens the card even when Orca cannot list its agents', async () => {
+  const host = mockHost({
+    requests: {
+      ...base,
+      'agents.installed': () => {
+        throw hostError('timeout', 'No answer.')
+      }
+    }
+  })
+  const shown = await mount(panel, { host })
+  await shown.press({ type: 'ListItem', label: 'Fix login redirect' })
+  assert.ok(shown.find({ type: 'Button', text: 'Start agent' }))
+  assert.equal(shown.find({ type: 'Callout' }), null)
+  await shown.unmount()
 })
 
 test('adds a card to the chosen list', async () => {

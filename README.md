@@ -43,6 +43,10 @@ a token.
 | `workspace:read`, `workspace:write` | Listing projects, opening a card's workspace |
 | `workspace:create`, `agent:launch` | Start agent |
 
+The agent menu lists the agents Orca finds on this computer; turn them on or off under Settings → Agents. Where
+Orca cannot tell (on Windows, or for a project on another host) it also offers Claude, Codex, Gemini, Cursor,
+GitHub Copilot and OpenCode. To add to those, edit `src/agents.ts` with an id from `orca agent installed`.
+
 Agents open in Orca's Chat UI unless you choose **Terminal**. Orca's plugin API can only start terminals, so
 for a chat the plugin runs the command-line tool inside your Orca app, without a shell. Where that cannot
 work (projects on SSH hosts, Windows, or an agent without a chat), the agent starts in a terminal and the
