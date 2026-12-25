@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "trello-cards",
   "name": "Trello Cards",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Unofficial Trello panel: browse a board in Orca's sidebar, move cards between lists, and start a coding agent on a card in its own workspace. Not affiliated with Trello or Atlassian.",
   "author": { "name": "tboydar", "url": "https://github.com/tboydar" },
   "repository": "https://github.com/tboydar/orca-trello-cards",
@@ -25,12 +25,14 @@
       {
         "id": "trello-cards",
         "title": "Trello Cards",
-        "icon": "layers",
+        "icon": {
+          "path": "M5 3H19A2 2 0 0 1 21 5V19A2 2 0 0 1 19 21H5A2 2 0 0 1 3 19V5A2 2 0 0 1 5 3ZM12 6.5V11.5M12 8.5H16M7 11.5H17M12 11.5V17.5M13.8 14L15.8 15.8",
+          "mode": "stroke"
+        },
         "entry": "src/panel.tsx",
         "ui": "components"
       }
-    ],
-    "mcpServers": [{ "name": "trello", "url": "https://mcp.trello.com/v1" }]
+    ]
   },
   "capabilities": [
     { "kind": "storage:own" },

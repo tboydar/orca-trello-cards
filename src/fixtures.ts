@@ -1,5 +1,5 @@
 // Sample data for tests and `orca plugin check`. Nothing here comes from a real board.
-import type { Board, BoardView, CardDetail, Project } from './protocol'
+import type { AgentChoice, Board, BoardView, CardDetail, Project } from './protocol'
 
 const id = (n: number) => n.toString(16).padStart(24, '0')
 export const ids = { board: id(1), todo: id(2), doing: id(3), card: id(4), other: id(5), me: id(6) }
@@ -32,10 +32,19 @@ export const detail: CardDetail = {
   ],
   moreComments: false,
   truncated: false,
+  boardId: ids.board,
   agentPending: false,
+  startUnsure: null,
   prompt: 'Work on this Trello card',
-  workspaceId: null
+  workspaceId: null,
+  workspaceHostId: null,
+  review: null,
+  promptCut: false
 }
+export const agents: AgentChoice[] = [
+  { id: 'claude', name: 'Claude', preferred: false },
+  { id: 'grok', name: 'Grok', preferred: true }
+]
 export const projects: Project[] = [{ id: 'p1', hostId: 'local', name: 'website' }]
 
 /** The made-up board in the store screenshots. */
@@ -84,7 +93,12 @@ export const showcaseCard: CardDetail = {
   ],
   moreComments: false,
   truncated: false,
+  boardId: ids.board,
   agentPending: false,
+  startUnsure: null,
   prompt: 'Work on this Trello card',
-  workspaceId: null
+  workspaceId: null,
+  workspaceHostId: null,
+  review: null,
+  promptCut: false
 }

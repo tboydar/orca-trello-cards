@@ -4,10 +4,13 @@ import {
 } from 'orca'
 import { BoardScreen } from './board-screen'
 import { CardScreen } from './card-screen'
-import { t } from './i18n'
+import { dateText, t } from './i18n'
 import {
-  authorize, busy, card, connect, disconnect, error, leaving, notice, refresh, session, start, tokenDraft
+  authorize, board, busy, card, connect, disconnect, error, lastMove, leaving, notice, refresh, session,
+  start, tokenDraft, undoMove
 } from './state'
+
+const REMIND_MS = 7 * 24 * 60 * 60 * 1000
 
 export function setup(): void {
   void start()
@@ -44,10 +47,29 @@ function ConnectScreen({ canStoreToken }: { canStoreToken: boolean }) {
       </Button>
       <Text muted size="xs">
         {t(
-          'Trello calls this app “Card Panel for Orca”. The token can read and change your boards and does not expire; Disconnect revokes it. It is stored encrypted on this computer and sent only to Trello. Unofficial plugin, not affiliated with Trello or Atlassian.'
+          'Trello calls this app “Card Panel for Orca”. The token can read and change your boards and ends after 30 days; Disconnect revokes it sooner. It is stored encrypted on this computer and sent only to Trello. Unofficial plugin, not affiliated with Trello or Atlassian.'
         )}
       </Text>
     </Box>
+  )
+}
+
+/** Stays while the person goes back to the board, where a wrong move is easier to see. */
+function UndoMove() {
+  const move = read(lastMove)
+  if (!move) {
+    return null
+  }
+  const list = read(board)?.lists.find((item) => item.id === move.to.listId)?.name
+  return (
+    <Callout tone="success">
+      <Stack gap="xs">
+        <Text size="sm">{list ? t('Moved to the bottom of “{list}”.', { list }) : t('Card moved.')}</Text>
+        <Button size="sm" variant="outline" disabled={read(busy) !== null} onPress={undoMove}>
+          {t('Undo move')}
+        </Button>
+      </Stack>
+    </Callout>
   )
 }
 
@@ -88,6 +110,14 @@ export default function Panel() {
       </Row>
       {failure ? <Callout tone="danger">{failure}</Callout> : null}
       {message ? <Callout tone={message.tone}>{message.text}</Callout> : null}
+      {now?.connected ? <UndoMove /> : null}
+      {now?.connected && now.endsAt !== null && now.endsAt - Date.now() < REMIND_MS ? (
+        <Callout tone="warning">
+          {t('Your Trello connection ends by {date}. To renew it, disconnect, then connect again.', {
+            date: dateText(now.endsAt)
+          })}
+        </Callout>
+      ) : null}
       {now?.connected && read(leaving) ? (
         <Box background="card" border radius="md" padding="md" gap="sm">
           <Text size="sm">

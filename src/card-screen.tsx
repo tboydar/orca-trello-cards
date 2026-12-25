@@ -1,23 +1,15 @@
 import {
-  Badge, Box, Button, CodeView, Collapsible, Heading, Input, List, ListItem, Markdown, Progress, read,
+  Badge, Box, Button, Checkbox, CodeView, Collapsible, Heading, Input, List, ListItem, Markdown, Progress, read,
   RelativeTime, Row, Select, set, shell, Stack, Tab, Tabs, Text
 } from 'orca'
 import { dueText, isLate } from './board-screen'
 import { t } from './i18n'
 import type { CardDetail } from './protocol'
 import {
-  agent, baseBranch, board, busy, card, cardTab, closeCard, keyOf, moreProjects, moveCard, openWorkspace,
-  projectKey, projects, startAgent, surface, unlinkWorkspace
+  agent, agents, baseBranch, board, busy, card, cardTab, closeCard, comment, keyOf, linkTyped, looked, moreProjects, moveCard,
+  openWorkspace, projectKey, projects, report, reportLink, reportList, reportTo, STAY, startAgent, startWith,
+  surface, unlinkWorkspace, untried
 } from './state'
-
-const AGENTS = [
-  { value: 'claude', label: 'Claude Code' },
-  { value: 'codex', label: 'Codex' },
-  { value: 'gemini', label: 'Gemini CLI' },
-  { value: 'cursor', label: 'Cursor' },
-  { value: 'copilot', label: 'GitHub Copilot' },
-  { value: 'opencode', label: 'OpenCode' }
-]
 
 function ProjectFields() {
   const working = read(busy) !== null
@@ -57,13 +49,16 @@ function ProjectFields() {
 
 function AgentFields() {
   const working = read(busy)
+  const version = read(untried)
+  const unsure = read(card)?.startUnsure ?? null
+  const mayStart = unsure === null || read(looked) === unsure
   return (
     <>
       <Select
         label={t('Agent')}
-        value={read(agent)}
+        value={read(startWith)}
         disabled={working !== null}
-        options={AGENTS}
+        options={read(agents).map(({ id, name }) => ({ value: id, label: name }))}
         onChange={(value) => set(agent, value)}
       />
       <Select
@@ -76,10 +71,42 @@ function AgentFields() {
         ]}
         onChange={(value) => set(surface, value === 'terminal' ? 'terminal' : 'chat')}
       />
+      {read(surface) === 'chat' && version !== null ? (
+        <Text tone="warning" size="xs">
+          {version
+            ? t('Chat has not been tried on Orca {version}, so the agent will open in a terminal.', { version })
+            : t('This Orca does not tell its version, so the agent will open in a terminal.')}
+        </Text>
+      ) : null}
+      {read(card)?.promptCut ? (
+        <Text tone="warning" size="xs">
+          {t('This card is long, so the agent gets only its first part. See below where it is cut.')}
+        </Text>
+      ) : null}
       <Collapsible title={t('What the agent gets')}>
         <CodeView label={t('What the agent gets')} code={read(card)?.prompt ?? ''} wrap maxHeight="sm" />
       </Collapsible>
-      <Button icon="play" disabled={working !== null} onPress={startAgent}>
+      <Checkbox
+        label={t('Comment on the card when the agent starts')}
+        description={t('Everyone on the board sees the agent, the branch and the time.')}
+        checked={read(comment)}
+        disabled={working !== null}
+        onChange={(value) => set(comment, value)}
+      />
+      {unsure !== null ? (
+        <>
+          <Text tone="warning" size="sm">
+            {t("An earlier start may have created a workspace. Look in Orca's sidebar before you start again.")}
+          </Text>
+          <Checkbox
+            label={t('I looked: no agent works on this card')}
+            checked={mayStart}
+            disabled={working !== null}
+            onChange={(value) => set(looked, value ? unsure : null)}
+          />
+        </>
+      ) : null}
+      <Button icon="play" disabled={working !== null || !mayStart} onPress={startAgent}>
         {t('Start agent')}
       </Button>
       {working ? (
@@ -110,6 +137,47 @@ function OpenWorkspace() {
   )
 }
 
+/** Orca can tell when an agent stops, not whether the work is done, so the person says so. */
+function Report() {
+  const working = read(busy) !== null
+  const current = read(card)!
+  const lists = (read(board)?.lists ?? []).filter((list) => list.id !== current.listId)
+  return (
+    <Collapsible title={t('Report the work to Trello')}>
+      <Stack gap="sm">
+        <Text muted size="xs">
+          {t(
+            'Adds a comment that everyone on the board sees: the branch, and this link if you give one. Leave out any password in it, and what follows “?” or “#”.'
+          )}
+        </Text>
+        <Input
+          label={t('Pull request link')}
+          placeholder={t('Optional')}
+          value={read(reportLink)}
+          disabled={working}
+          onChange={(value) => {
+            set(reportLink, value)
+            set(linkTyped, true)
+          }}
+        />
+        <Select
+          label={t('Then move the card to')}
+          value={read(reportTo)}
+          disabled={working}
+          options={[
+            { value: STAY, label: t('Leave it where it is') },
+            ...lists.map((list) => ({ value: list.id, label: list.name }))
+          ]}
+          onChange={(value) => set(reportList, value)}
+        />
+        <Button variant="outline" disabled={working} onPress={report}>
+          {t('Add comment')}
+        </Button>
+      </Stack>
+    </Collapsible>
+  )
+}
+
 function StartAgent() {
   const { workspaceId, agentPending } = read(card)!
   return (
@@ -128,6 +196,7 @@ function StartAgent() {
           <Text muted size="sm">
             {t('This card has a workspace.')}
           </Text>
+          <Report />
           <OpenWorkspace />
         </>
       ) : read(projects).length === 0 ? (
