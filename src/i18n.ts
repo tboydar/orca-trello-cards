@@ -121,6 +121,12 @@ const zh: Record<string, string> = {
   'Agent started in a terminal.': 'agent 已在終端機啟動。',
   'A chat could not be opened here, so the agent started in a terminal.':
     '這裡無法開啟對話，因此 agent 改在終端機啟動。',
+  'Chat has not been tried on Orca {version}, so the agent will open in a terminal.':
+    '對話模式還沒在 Orca {version} 驗證過，因此 agent 會在終端機啟動。',
+  'This Orca does not tell its version, so the agent will open in a terminal.':
+    '無法得知 Orca 的版本，因此 agent 會在終端機啟動。',
+  'Orca answered in a way this plugin does not know, perhaps since an update. The agent may be running: open the workspace to check, and use Terminal until the plugin is updated.':
+    'Orca 的回應格式和這個外掛認得的不同，可能是 Orca 改版了。agent 也許已在執行：請先開啟工作區查看；外掛更新前，請改用終端機。',
   'Open in': '開啟方式',
   Chat: '對話',
   Terminal: '終端機',

@@ -9,7 +9,8 @@ An unofficial [Orca](https://orca.dev) plugin. Not affiliated with, or endorsed 
 - Start a coding agent on a card, in its own workspace, from the branch you choose.
 
 Needs Orca 1.4.276 or newer, on macOS, Windows or Linux. So far it has only been tried on macOS: it uses
-nothing specific to one system, but **Windows and Linux are untested**. Please
+nothing specific to one system, but **Windows and Linux are untested**
+([what was tried](#what-was-tried)). Please
 [report what you find](https://github.com/tboydar/orca-trello-cards/issues). On Linux, Orca needs a key
 store such as GNOME Keyring or KWallet to keep your token.
 
@@ -50,7 +51,8 @@ GitHub Copilot and OpenCode. To add to those, edit `src/agents.ts` with an id fr
 Agents open in Orca's Chat UI unless you choose **Terminal**. Orca's plugin API can only start terminals, so
 for a chat the plugin runs the command-line tool inside your Orca app, without a shell. Where that cannot
 work (projects on SSH hosts, Windows, or an agent without a chat), the agent starts in a terminal and the
-panel says so.
+panel says so. The same goes for an Orca outside 1.4: that tool can change between versions, so chats stay off
+until they were tried there, and the panel tells you before you start.
 
 **Agents get no access to Trello from this plugin.** They get the card text you see before you start them, and
 nothing else: your token stays in the plugin, and it adds no MCP server. If you want agents to read and change
@@ -70,6 +72,20 @@ Like every Orca plugin with a worker, it runs Node.js code with your user accoun
 - **Closing the panel does not stop a start** that has begun. Stop the agent in its workspace.
 - **Orca can lose track of a chat it is opening.** The plugin then wakes that same chat with a short message
   and never starts a second agent. If it still cannot tell, it asks you to open the workspace and look.
+
+## What was tried
+
+| | Chat | Terminal |
+| --- | --- | --- |
+| macOS | Worked on 2026-12-22, with an Orca 1.4 whose exact version was not noted. On 1.4.320 the answers the plugin reads were compared on 2026-12-25, without starting an agent | Worked on 2026-12-22, same version |
+| Windows | Not offered: opens a terminal | Not tried |
+| Linux | Not tried | Not tried |
+
+Chats are allowed on Orca 1.4.276 and later 1.4 versions (`TRIED` in `src/chat.ts`). Before allowing a new line
+such as 1.5, start one agent per cell with a board made for testing (`e2e/live.py --start` does it on macOS and
+prints the version), check that exactly one agent runs and has the card text, and write the version and date
+here. If Orca changes its answers within 1.4, the panel says that Orca answered in a way it does not know, as
+opposed to an agent that failed to start, and never starts a second one.
 
 ## Develop
 

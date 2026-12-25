@@ -65,8 +65,9 @@ declare module 'orca' {
     }
     /** `truncated` when Orca has more projects than it listed. */
     'projects.list': { output: { projects: Project[]; truncated: boolean } }
-    /** The agents Orca can start on this computer; none when it cannot tell. */
-    'agents.installed': { output: AgentChoice[] }
+    /** The agents Orca can start on this computer; none when it cannot tell. `untried` is this Orca's
+     *  version when chats were not tried on it (empty when unknown): agents then open in a terminal. */
+    'agents.installed': { output: { agents: AgentChoice[]; untried: string | null } }
     'card.start': {
       input: { cardId: string; projectId: string; hostId: string | null; agent: string; baseBranch?: string; prompt: string; surface: 'chat' | 'terminal' }
       /** `conflict` when the card changed after `prompt` was read. */

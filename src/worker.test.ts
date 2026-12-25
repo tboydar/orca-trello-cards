@@ -1,5 +1,5 @@
 import { afterEach, assert, hostError, mockHost, mountWorker, test } from 'orca/testing'
-import { cli, commandPath, runCommand } from './chat'
+import { cli, commandPath, isTried, runCommand } from './chat'
 import { ids, token } from './fixtures'
 import { cardPrompt, workspaceName } from './prompt'
 import { API_KEY, deps } from './trello'
@@ -7,6 +7,11 @@ import * as main from './worker'
 
 type Seen = { url: string; init: RequestInit }
 const realFetch = deps.fetch
+const status = (appVersion: unknown = '1.4.320') => JSON.stringify({ ok: true, result: { runtime: { appVersion } } })
+/** Answers the commands that start or follow a chat; the version check before them passes. */
+function runWith(answer: (args: string[]) => string | null | Promise<string | null>): void {
+  cli.run = async (args) => (args[0] === 'status' ? status() : answer(args))
+}
 afterEach(() => {
   deps.fetch = realFetch
 })
@@ -301,13 +306,13 @@ test('keeps the link while the host is offline, and drops it once the workspace 
 test('opens a chat through the orca command, with the card text as one argument', async () => {
   fakeTrello({ [`GET /cards/${ids.card}`]: { body: rawCard } })
   const calls: string[][] = []
-  cli.run = async (args) => {
+  runWith((args) => {
     calls.push(args)
     return JSON.stringify({
       ok: true,
       result: { worktree: { identity: { key: 'wt2:local:n1' } }, launch: { outcome: { kind: 'structured' }, prompt: { outcome: 'journaled' } } }
     })
-  }
+  })
   const host = startHost()
   const worker = await mountWorker(main, { host })
   const { prompt } = await worker.request('card.get', { cardId: ids.card })
@@ -324,11 +329,12 @@ test('opens a chat through the orca command, with the card text as one argument'
 
 test('keeps a running agent when Orca cannot read its workspace back, and says if the card was not sent', async () => {
   fakeTrello({ [`GET /cards/${ids.card}`]: { body: rawCard } })
-  cli.run = async () =>
+  runWith(() =>
     JSON.stringify({
       ok: true,
       result: { launch: { worktreeId: 'r1::/x', outcome: { kind: 'structured' }, prompt: { outcome: 'not-delivered' } } }
     })
+  )
   const host = startHost()
   const made = { id: 'w9', kind: 'worktree', name: 'renamed', path: '/x', branch: 'x', hostId: 'local' }
   host.respond('workspace.list', { workspaces: [made], truncated: false })
@@ -345,8 +351,8 @@ test('keeps a running agent when Orca cannot read its workspace back, and says i
 test('lists the agents Orca reports, and none when the answer is no use', async () => {
   const worker = await mountWorker(main, { host: mockHost() })
   const listed = async (out: string | null) => {
-    cli.run = async (args) => (assert.deepEqual(args, ['agent', 'installed', '--json']), out)
-    return worker.request('agents.installed')
+    runWith((args) => (assert.deepEqual(args, ['agent', 'installed', '--json']), out))
+    return (await worker.request('agents.installed')).agents
   }
   const found = [{ id: 'grok', name: 'Grok', default: true }, { id: 'pi' }, { name: 'No id' }]
   assert.deepEqual(await listed(JSON.stringify({ ok: true, result: { agents: found } })), [
@@ -392,7 +398,7 @@ test('falls back to a terminal only when no chat was begun', async () => {
     [refused('agent_launch_surface_unavailable'), 1],
     [refused('runtime_timeout'), 0]
   ] as const) {
-    cli.run = async () => answer
+    runWith(() => answer)
     const host = startHost()
     const worker = await mountWorker(main, { host })
     const { prompt } = await worker.request('card.get', { cardId: ids.card })
@@ -403,6 +409,55 @@ test('falls back to a terminal only when no chat was begun', async () => {
       await assert.rejects(started, /No\./)
     }
     assert.equal(host.callsOf('workspace.create').length, creates)
+    await worker.deactivate()
+  }
+})
+
+test('opens a terminal, and tries no chat, on an Orca chats were not tried on', async () => {
+  assert.deepEqual(
+    ['1.4.276', '1.4.999', '1.4.275', '1.5.0', '1.40.300', '2.4.300', '1.4.320-beta', ''].map(isTried),
+    [true, true, false, false, false, false, false, false]
+  )
+  fakeTrello({ [`GET /cards/${ids.card}`]: { body: rawCard } })
+  for (const [out, untried] of [
+    [status('1.5.0'), '1.5.0'],
+    [status(15), ''],
+    ['not json', ''],
+    ['', '']
+  ] as const) {
+    cli.run = async (args) => (args[0] === 'status' ? out : args[1] === 'installed' ? null : assert.fail('no chat'))
+    const host = startHost()
+    const worker = await mountWorker(main, { host })
+    assert.equal((await worker.request('agents.installed')).untried, untried)
+    const { prompt } = await worker.request('card.get', { cardId: ids.card })
+    assert.equal((await worker.request('card.start', { ...startInput, prompt, surface: 'chat' })).surface, 'terminal')
+    assert.equal(host.callsOf('workspace.create').length, 1)
+    await worker.deactivate()
+  }
+})
+
+test('tells a changed Orca from an agent that failed, and starts nothing twice', async () => {
+  fakeTrello({ [`GET /cards/${ids.card}`]: { body: rawCard } })
+  for (const [answer, says] of [
+    ['Workspace created', /does not know, perhaps since an update/],
+    ['{"status":"fine"}', /does not know, perhaps since an update/],
+    ['null', /does not know, perhaps since an update/],
+    ['{"ok":true,"result":{"workspace":{}}}', /does not know, perhaps since an update/],
+    // It ran and said nothing, as when it is stopped.
+    ['', /could not confirm that the agent started/],
+    ['{"ok":false,"error":{"code":"agent_failed","message":"claude: not found"}}', /did not start\.\nclaude: not found/]
+  ] as const) {
+    const host = startHost()
+    runWith((args) => {
+      if (args[0] !== 'worktree') return null
+      const made = { id: 'w9', kind: 'worktree', name: 'trello-12-fix-login-redirect', path: '/x', branch: 'x', hostId: 'local', projectId: 'p1' }
+      host.respond('workspace.list', { workspaces: [made], truncated: false })
+      return answer
+    })
+    const worker = await mountWorker(main, { host })
+    const { prompt } = await worker.request('card.get', { cardId: ids.card })
+    await assert.rejects(worker.request('card.start', { ...startInput, prompt, surface: 'chat' }), says)
+    assert.equal(host.callsOf('workspace.create').length + host.callsOf('agent.launch').length, 0)
     await worker.deactivate()
   }
 })
@@ -421,7 +476,7 @@ test('asks again about a launch Orca lost track of, and never starts it afresh',
     const calls: string[][] = []
     const host = startHost()
     cli.wait = async () => {}
-    cli.run = async (args) => {
+    runWith((args) => {
       calls.push(args)
       if (calls.length === 1) {
         // The workspace is there, whatever became of the agent.
@@ -429,7 +484,7 @@ test('asks again about a launch Orca lost track of, and never starts it afresh',
         host.respond('workspace.list', { workspaces: [made], truncated: false })
       }
       return recovers && calls.length > 1 ? known : unknown
-    }
+    })
     const worker = await mountWorker(main, { host })
     const { prompt } = await worker.request('card.get', { cardId: ids.card })
     const started = worker.request('card.start', { ...startInput, prompt, surface: 'chat' })
@@ -451,10 +506,10 @@ test('asks again about a launch Orca lost track of, and never starts it afresh',
 test('never opens a chat for another host, and refuses a branch that looks like a flag', async () => {
   fakeTrello({ [`GET /cards/${ids.card}`]: { body: rawCard } })
   let ran = 0
-  cli.run = async () => {
+  runWith(() => {
     ran += 1
     return null
-  }
+  })
   const worker = await mountWorker(main, { host: startHost() })
   const { prompt } = await worker.request('card.get', { cardId: ids.card })
   const chat = { ...startInput, prompt, surface: 'chat' as const }
@@ -486,7 +541,7 @@ test('wakes a chat Orca saved but never started, once, and never starts another'
     const sent: string[][] = []
     const launches: string[][] = []
     cli.wait = async () => {}
-    cli.run = async (args) => {
+    runWith((args) => {
       const what = `${args[0]} ${args[1]}`
       if (what === 'worktree create') {
         launches.push(args)
@@ -511,7 +566,7 @@ test('wakes a chat Orca saved but never started, once, and never starts another'
       assert.equal(args[2], 's1')
       sent.push(args)
       return reply({ status: 'accepted' })
-    }
+    })
     const started = worker.request('card.start', { ...startInput, prompt, surface: 'chat' })
     if (fine) {
       assert.deepEqual(await started, { workspaceId: 'w9', existing: false, surface: 'chat', promptSent: true })

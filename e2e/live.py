@@ -69,6 +69,7 @@ def main():
         p.error("--start needs --project")
     w, text = WORDS[a.lang], pathlib.Path(a.description_file).read_text().strip()
     OUT.mkdir(parents=True, exist_ok=True)
+    print("orca", subprocess.run(["orca", "--version"], capture_output=True, text=True, timeout=30).stdout.strip(), sys.platform, a.surface if a.start else "no agent")
     board = a.board
     check("the board is open", any(b["id"] == board for b in worker("boards.list")))
     before = worker("board.get", {"boardId": board})

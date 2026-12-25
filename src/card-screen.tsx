@@ -7,7 +7,8 @@ import { t } from './i18n'
 import type { CardDetail } from './protocol'
 import {
   agent, agents, baseBranch, board, busy, card, cardTab, closeCard, keyOf, moreProjects, moveCard,
-  openWorkspace, projectKey, projects, startAgent, startWith, surface, unlinkWorkspace
+  openWorkspace, projectKey, projects, startAgent, startWith, surface, unlinkWorkspace,
+  untried
 } from './state'
 
 function ProjectFields() {
@@ -48,6 +49,7 @@ function ProjectFields() {
 
 function AgentFields() {
   const working = read(busy)
+  const version = read(untried)
   return (
     <>
       <Select
@@ -67,6 +69,13 @@ function AgentFields() {
         ]}
         onChange={(value) => set(surface, value === 'terminal' ? 'terminal' : 'chat')}
       />
+      {read(surface) === 'chat' && version !== null ? (
+        <Text tone="warning" size="xs">
+          {version
+            ? t('Chat has not been tried on Orca {version}, so the agent will open in a terminal.', { version })
+            : t('This Orca does not tell its version, so the agent will open in a terminal.')}
+        </Text>
+      ) : null}
       <Collapsible title={t('What the agent gets')}>
         <CodeView label={t('What the agent gets')} code={read(card)?.prompt ?? ''} wrap maxHeight="sm" />
       </Collapsible>

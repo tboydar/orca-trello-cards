@@ -8,7 +8,7 @@ const base = {
   'board.get': view,
   'card.get': detail,
   'projects.list': { projects, truncated: false },
-  'agents.installed': agents
+  'agents.installed': { agents, untried: null }
 }
 
 const moved = { cardId: ids.card, from: { listId: ids.todo, pos: 16384 }, to: ids.doing }
@@ -133,7 +133,7 @@ test('offers the agents Orca has, and the usual ones when it cannot tell or the 
     const host = mockHost({
       requests: {
         ...base,
-        'agents.installed': [...found],
+        'agents.installed': { agents: [...found], untried: null },
         'projects.list': { projects: [...where], truncated: false },
         'card.start': (input) => (sent.push(input), { workspaceId: 'w1', existing: false, surface: 'chat', promptSent: true })
       }
@@ -148,6 +148,21 @@ test('offers the agents Orca has, and the usual ones when it cannot tell or the 
     assert.equal(value, picked)
     await shown.press({ type: 'Button', text: 'Start agent' })
     assert.equal(sent[0]!.agent, picked)
+    await shown.unmount()
+  }
+})
+
+test('says beforehand that a chat will not open on an Orca it was not tried on', async () => {
+  for (const [untried, text] of [
+    ['1.5.0', 'Chat has not been tried on Orca 1.5.0, so the agent will open in a terminal.'],
+    ['', 'This Orca does not tell its version, so the agent will open in a terminal.']
+  ] as const) {
+    const host = mockHost({ requests: { ...base, 'agents.installed': { agents, untried } } })
+    const shown = await mount(panel, { host })
+    await shown.press({ type: 'ListItem', label: 'Fix login redirect' })
+    assert.ok(shown.find({ text }))
+    await shown.select({ label: 'Open in' }, 'terminal')
+    assert.equal(shown.find({ text }), null)
     await shown.unmount()
   }
 })

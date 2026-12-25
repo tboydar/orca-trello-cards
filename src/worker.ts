@@ -1,7 +1,8 @@
 import type { OrcaWorkerApi } from 'orca/worker'
 import './protocol'
 import {
-  createWithChat, installedAgents, launchChat, UnknownOutcome, wakeChat, type Started
+  ChangedAnswer, createWithChat, installedAgents, launchChat, UnknownOutcome, untriedOrca, wakeChat,
+  type Started
 } from './chat'
 import { cardPrompt, workspaceName } from './prompt'
 import { fail, requireId, requireToken, trello } from './trello'
@@ -219,7 +220,10 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
   })
 
-  orca.panels.handle('agents.installed', () => installedAgents())
+  orca.panels.handle('agents.installed', async () => {
+    const [agents, untried] = await Promise.all([installedAgents(), untriedOrca()])
+    return { agents, untried }
+  })
 
   orca.panels.handle('card.start', async (input, { signal }) => {
     const cardId = requireId(input?.cardId, 'card')
@@ -255,7 +259,8 @@ export default function activate(orca: OrcaWorkerApi): void {
       // Orca runs chats on this computer only.
       const link = linked ? ((await orca.storage.get(linkKey(cardId))) as Link) : null
       const hostId = link?.hostId ?? input.hostId ?? 'local'
-      let wantsChat = input.surface === 'chat' && hostId === 'local'
+      let wantsChat =
+        input.surface === 'chat' && hostId === 'local' && (await untriedOrca()) === null
       const save = async (id: string) => {
         await orca.storage.set(linkKey(cardId), { id, hostId } satisfies Link)
       }
@@ -279,7 +284,9 @@ export default function activate(orca: OrcaWorkerApi): void {
           await orca.storage.delete(pendingKey(cardId))
           return fail(
             'action_failed',
-            `Orca could not confirm that the agent started. Open the workspace to check.\n${error.message.slice(0, 300)}`
+            error instanceof ChangedAnswer
+              ? 'Orca answered in a way this plugin does not know, perhaps since an update. The agent may be running: open the workspace to check, and use Terminal until the plugin is updated.'
+              : `Orca could not confirm that the agent started. Open the workspace to check.\n${error.message.slice(0, 300)}`
           )
         }
         return fail(

@@ -25,9 +25,49 @@ const NOT_BEGUN = ['agent_launch_surface_unavailable', 'incompatible_runtime', '
 /** Orca lost track of the launch: the agent may well be running. */
 const UNKNOWN = 'agent_session_operation_unknown'
 const ASK_AGAIN = 3
+/** For questions that only look something up; nothing is lost when they are cut off. */
+const LOOKUP_MS = 10_000
 
 /** Thrown when the agent may be running, so nobody may start it afresh. */
 export class UnknownOutcome extends Error {}
+
+/** The same, because the answer has a form this file was not written for: Orca itself has changed. */
+export class ChangedAnswer extends UnknownOutcome {
+  constructor() {
+    super('Orca answered in an unknown form, perhaps since an update.')
+  }
+}
+
+/**
+ * The Orca versions whose commands this file was written for: 1.4, from 276 on. Orca releases almost
+ * daily, so naming single versions would switch chats off with every update. Before raising this, go
+ * through the table in the README.
+ */
+const TRIED = { line: '1.4', from: 276 }
+
+export function isTried(version: string): boolean {
+  const [, line, patch] = /^(\d+\.\d+)\.(\d+)$/.exec(version) ?? []
+  return line === TRIED.line && Number(patch) >= TRIED.from
+}
+
+/**
+ * The version of this Orca when chats were not tried on it, or an empty text when it does not say.
+ * Null when nothing speaks against a chat, and also when there is no command to run at all.
+ */
+export async function untriedOrca(): Promise<string | null> {
+  const out = await cli.run(['status', '--json'], LOOKUP_MS)
+  if (out === null) {
+    return null
+  }
+  let version: unknown
+  try {
+    version = (JSON.parse(out) as { result?: { runtime?: { appVersion?: unknown } } }).result?.runtime
+      ?.appVersion
+  } catch {
+    // No version, so not known to be tried.
+  }
+  return typeof version !== 'string' ? '' : isTried(version) ? null : version
+}
 
 /**
  * The command inside the Orca that runs this worker. PATH is not searched: another `orca` can come
@@ -72,13 +112,21 @@ const startedBy = (launch: Launch | undefined): Started => ({
   promptSent: ['journaled', 'handed-to-terminal'].includes(launch?.prompt?.outcome ?? '')
 })
 
+/** The command ran, so when the answer is no use, what it did is unknown. */
 function parse(out: string): Reply {
-  try {
-    return JSON.parse(out) as Reply
-  } catch {
-    // It ran, so what it did is unknown.
+  if (!out.trim()) {
     throw new UnknownOutcome('Orca gave no clear answer.')
   }
+  let reply: Reply | null
+  try {
+    reply = JSON.parse(out) as Reply | null
+  } catch {
+    throw new ChangedAnswer()
+  }
+  if (typeof reply?.ok !== 'boolean') {
+    throw new ChangedAnswer()
+  }
+  return reply
 }
 
 /** Null when a chat cannot be started this way and nothing was begun. */
@@ -147,7 +195,7 @@ export async function createWithChat(input: {
   // The agent can be running while Orca could not read the workspace back; its path still names it.
   const path = result.launch?.worktreeId?.split('::').slice(1).join('::') ?? ''
   if (!key && !path) {
-    throw new UnknownOutcome('Orca gave no clear answer.')
+    throw new ChangedAnswer()
   }
   return { ...startedBy(result.launch), workspaceId: key ? `identity:${key}` : null, path }
 }
@@ -163,8 +211,6 @@ export async function launchChat(
   return result ? startedBy(result.outcome ? result : result.launch) : null
 }
 
-/** For questions the panel can do without. */
-const LOOKUP_MS = 10_000
 const LOOK_EVERY_MS = 1_500
 /** Looks at a silent chat before it is woken, and in all. */
 const LOOKS_BEFORE_WAKING = 3
@@ -220,7 +266,8 @@ export async function wakeChat(workspaceId: string, prompt: string): Promise<boo
     if (chat && entries[0]?.text?.trim() !== prompt.trim()) {
       return false
     }
-    if (entries.some((entry) => entry.role !== 'user')) {
+    // Tool calls have no role. A message without one says nothing about who wrote it.
+    if (entries.some(({ kind, role }) => (role ? role !== 'user' : kind !== 'message'))) {
       return true
     }
     // A chat that is starting has a state; one that was never started has none.

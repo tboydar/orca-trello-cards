@@ -26,6 +26,8 @@ export const projectKey = atom('projectKey', '', { persist: 'plugin' })
 /** The agent chosen last. `startWith` is the one a start would use now. */
 export const agent = atom('agent', 'claude', { persist: 'plugin' })
 const installed = atom<AgentChoice[]>([])
+/** This Orca's version when chats were not tried on it, empty when unknown; null when all is well. */
+export const untried = atom<string | null>(null)
 /** Empty means the project's own default. Not kept: it belongs to one project. */
 /** Where a new agent opens. */
 export const surface = atom<'chat' | 'terminal'>('surface', 'chat', { persist: 'plugin' })
@@ -187,12 +189,13 @@ function changeCard(id: string, next: (now: CardDetail) => CardDetail): void {
 
 /** Everything the start form offers. */
 async function fetchChoices(): Promise<void> {
-  const [{ projects: found, truncated }, agentsFound] = await Promise.all([
+  const [{ projects: found, truncated }, orca] = await Promise.all([
     plugin.request('projects.list'),
     // Without the list the form offers the usual agents.
-    plugin.request('agents.installed').catch(() => [])
+    plugin.request('agents.installed').catch(() => ({ agents: [], untried: null }))
   ])
-  set(installed, agentsFound)
+  set(installed, orca.agents)
+  set(untried, orca.untried)
   set(projects, found)
   set(moreProjects, truncated)
   if (!found.some((project) => keyOf(project) === read(projectKey))) {
