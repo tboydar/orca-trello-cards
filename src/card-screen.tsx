@@ -6,7 +6,7 @@ import { dueText, isLate } from './board-screen'
 import { t } from './i18n'
 import type { CardDetail } from './protocol'
 import {
-  agent, baseBranch, board, busy, card, cardTab, closeCard, keyOf, moreProjects, moveCard, openFailed, openWorkspace,
+  agent, baseBranch, board, busy, card, cardTab, closeCard, keyOf, moreProjects, moveCard, openWorkspace,
   projectKey, projects, startAgent, surface, unlinkWorkspace
 } from './state'
 
@@ -91,23 +91,21 @@ function AgentFields() {
   )
 }
 
-function OpenWorkspace({ unlink }: { unlink: boolean }) {
+function OpenWorkspace() {
   const working = read(busy) !== null
   return (
     <>
       <Button icon="branch" variant="outline" disabled={working} onPress={openWorkspace}>
         {t('Open workspace')}
       </Button>
-      {unlink ? (
-        <>
-          <Text muted size="xs">
-            {t('Unlink the workspace to start over in a new one. Unlinking deletes nothing.')}
-          </Text>
-          <Button variant="ghost" disabled={working} onPress={unlinkWorkspace}>
-            {t('Unlink workspace')}
-          </Button>
-        </>
-      ) : null}
+      <Text muted size="xs">
+        {t(
+          'Unlink the workspace to start over in a new one. Unlinking deletes nothing and does not stop its agent.'
+        )}
+      </Text>
+      <Button variant="ghost" disabled={working} onPress={unlinkWorkspace}>
+        {t('Unlink workspace')}
+      </Button>
     </>
   )
 }
@@ -123,14 +121,14 @@ function StartAgent() {
             {t('The workspace is ready, but its agent has not started. Try again, or choose another agent.')}
           </Text>
           <AgentFields />
-          <OpenWorkspace unlink />
+          <OpenWorkspace />
         </>
       ) : workspaceId ? (
         <>
           <Text muted size="sm">
             {t('This card has a workspace.')}
           </Text>
-          <OpenWorkspace unlink={read(openFailed)} />
+          <OpenWorkspace />
         </>
       ) : read(projects).length === 0 ? (
         <Text muted>
@@ -282,7 +280,7 @@ export function CardScreen() {
   if (!current) {
     return null
   }
-  const labels = current.labels.split(', ').filter(Boolean)
+  const labels = current.labels
   return (
     <Stack gap="md">
       <Row justify="between">

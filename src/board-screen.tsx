@@ -127,7 +127,7 @@ export function BoardScreen() {
                       key={item.id}
                       icon={item.dueComplete ? 'check' : isLate(item) ? 'warning' : undefined}
                       title={item.name}
-                      description={[`#${item.number}`, dueText(item), item.labels]
+                      description={[`#${item.number}`, dueText(item), item.labels.join(', ')]
                         .filter(Boolean)
                         .join(' · ')}
                       disabled={working}

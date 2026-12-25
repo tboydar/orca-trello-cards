@@ -11,8 +11,8 @@ export const view: BoardView = {
     { id: ids.doing, name: 'Doing' }
   ],
   cards: [
-    { id: ids.card, number: 12, name: 'Fix login redirect', listId: ids.todo, due: '2027-01-15T09:00:00.000Z', dueComplete: false, labels: 'bug', mine: true },
-    { id: ids.other, number: 13, name: '更新首頁文案', listId: ids.doing, due: null, dueComplete: false, labels: '', mine: false }
+    { id: ids.card, number: 12, name: 'Fix login redirect', listId: ids.todo, due: '2027-01-15T09:00:00.000Z', dueComplete: false, labels: ['bug'], mine: true },
+    { id: ids.other, number: 13, name: '更新首頁文案', listId: ids.doing, due: null, dueComplete: false, labels: [], mine: false }
   ],
   truncated: false
 }
@@ -40,7 +40,7 @@ export const projects: Project[] = [{ id: 'p1', hostId: 'local', name: 'website'
 
 /** The made-up board in the store screenshots. */
 const shown = (
-  n: number, name: string, listId: string, labels = '', due: string | null = null, dueComplete = false
+  n: number, name: string, listId: string, labels: string[] = [], due: string | null = null, dueComplete = false
 ) => ({ id: id(100 + n), number: n, name, listId, due, dueComplete, labels, mine: n % 2 === 0 })
 export const showcase: BoardView = {
   lists: [
@@ -49,12 +49,12 @@ export const showcase: BoardView = {
     { id: id(7), name: 'Done' }
   ],
   cards: [
-    shown(24, 'Add oolong and high-mountain filters', ids.todo, 'feature', '2027-01-15T04:00:00.000Z'),
-    shown(26, 'Show shipping cost before checkout', ids.todo, 'feature, checkout'),
-    shown(27, 'Translate the brewing guide', ids.todo, 'content'),
-    shown(21, 'Fix login redirect after sign-in', ids.doing, 'bug', '2026-12-01T04:00:00.000Z'),
-    shown(22, 'Speed up the product photo grid', ids.doing, 'performance'),
-    shown(18, 'Add order confirmation email', id(7), 'feature', '2026-12-10T04:00:00.000Z', true)
+    shown(24, 'Add oolong and high-mountain filters', ids.todo, ['feature'], '2027-01-15T04:00:00.000Z'),
+    shown(26, 'Show shipping cost before checkout', ids.todo, ['feature', 'checkout']),
+    shown(27, 'Translate the brewing guide', ids.todo, ['content']),
+    shown(21, 'Fix login redirect after sign-in', ids.doing, ['bug'], '2026-12-01T04:00:00.000Z'),
+    shown(22, 'Speed up the product photo grid', ids.doing, ['performance']),
+    shown(18, 'Add order confirmation email', id(7), ['feature'], '2026-12-10T04:00:00.000Z', true)
   ],
   truncated: false
 }

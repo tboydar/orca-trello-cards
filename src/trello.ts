@@ -140,11 +140,9 @@ function toCard(raw: RawCard, memberId: string): Card {
     listId: raw.idList,
     due: raw.due,
     dueComplete: raw.dueComplete === true,
-    labels: cut(
-      (raw.labels ?? [])
-        .map((label) => label.name || label.color || '')
-        .filter(Boolean)
-        .join(', '),
+    // Kept apart, so a label whose name holds a comma stays one label.
+    labels: fit(
+      (raw.labels ?? []).map((label) => cut(label.name || label.color || '', 300)).filter(Boolean),
       300
     ),
     mine: (raw.idMembers ?? []).includes(memberId)
@@ -227,14 +225,20 @@ export const trello = {
       links.map(({ name, url, bytes }) => ({ name: cut(name || url, 300), url, bytes })),
       CARD_PART_BYTES
     )
+    const description = raw.desc ?? ''
+    const allMembers = (raw.members ?? []).map((member) => member.fullName)
+    const members = fit(allMembers, NAMES_BYTES)
+    const base = toCard(raw, memberId)
+    const allLabels = (raw.labels ?? [])
+      .map((label) => label.name || label.color || '')
+      .filter(Boolean)
+    const labelsCut = base.labels.length < allLabels.length ||
+      allLabels.some((label) => label.length > 300)
     return {
-      ...toCard(raw, memberId),
-      description: cut(raw.desc ?? '', 20_000),
+      ...base,
+      description: cut(description, 20_000),
       url: raw.shortUrl,
-      members: fit(
-        (raw.members ?? []).map((member) => member.fullName),
-        NAMES_BYTES
-      ),
+      members,
       attachments,
       comments,
       moreComments: comments.length < allComments.length,
@@ -242,7 +246,8 @@ export const trello = {
         name: cut(list.name, 100),
         items: items.filter((item) => item.at === at).map(({ name, done }) => ({ name, done }))
       })),
-      truncated: items.length < allItems.length || attachments.length < links.length ||
+      truncated: description.length > 20_000 || members.length < allMembers.length || labelsCut ||
+        items.length < allItems.length || attachments.length < links.length ||
         (raw.checklists ?? []).length > 200
     }
   },

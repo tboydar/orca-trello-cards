@@ -42,6 +42,13 @@ test('filters cards by text and by member', async () => {
   await shown.unmount()
 })
 
+test('searches cards by label', async () => {
+  const shown = await mount(panel, { host: mockHost({ requests: base }) })
+  await shown.type({ label: 'Search cards' }, 'bug')
+  assert.deepEqual(shown.findAll({ type: 'ListItem' }).map((item) => item.label), ['Fix login redirect'])
+  await shown.unmount()
+})
+
 test('moves a card and starts an agent', async () => {
   const sent: unknown[] = []
   const host = mockHost({
@@ -250,7 +257,25 @@ test('disconnecting asks first, and warns when Trello could not be told', async 
   await shown.unmount()
 })
 
-test('a workspace that will not open can be unlinked', async () => {
+test('a workspace can be unlinked even while it opens fine, to start over', async () => {
+  const host = mockHost({
+    requests: {
+      ...base,
+      'card.get': { ...detail, workspaceId: 'w1' },
+      'card.unlink': { ok: true }
+    }
+  })
+  const shown = await mount(panel, { host })
+  await shown.press({ type: 'ListItem', label: 'Fix login redirect' })
+  assert.ok(shown.find({ type: 'Button', text: 'Open workspace' }))
+  assert.ok(shown.find({ text: /does not stop its agent/ }))
+  await shown.press({ type: 'Button', text: 'Unlink workspace' })
+  assert.ok(shown.find({ type: 'Button', text: 'Start agent' }))
+  assert.ok(shown.find({ type: 'Select', label: 'Project' }))
+  await shown.unmount()
+})
+
+test('a workspace that will not open can still be unlinked', async () => {
   const host = mockHost({
     requests: {
       ...base,
@@ -263,7 +288,6 @@ test('a workspace that will not open can be unlinked', async () => {
   })
   const shown = await mount(panel, { host })
   await shown.press({ type: 'ListItem', label: 'Fix login redirect' })
-  assert.equal(shown.find({ type: 'Button', text: 'Unlink workspace' }), null)
   await shown.press({ type: 'Button', text: 'Open workspace' })
   await shown.press({ type: 'Button', text: 'Unlink workspace' })
   assert.ok(shown.find({ type: 'Button', text: 'Start agent' }))
