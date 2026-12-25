@@ -179,10 +179,42 @@ test('puts a moved card back in its place, unless it was moved again since', asy
     await assert.rejects(worker.request('card.moveBack', move), (e) => (e as { code: string }).code === 'conflict')
     assert.ok(seen.every(({ init }) => init.method === 'GET'))
   }
+  // Back already: an undo before this one worked, though its answer was lost.
+  seen = now(ids.todo, 16384.5)
+  assert.deepEqual(await worker.request('card.moveBack', move), { ok: true })
+  assert.ok(seen.every(({ init }) => init.method === 'GET'))
   await assert.rejects(
     worker.request('card.moveBack', { ...move, from: { listId: ids.todo, pos: 'top' as never } }),
     /position is not valid/
   )
+  await worker.deactivate()
+})
+
+test('looks where the card is when the answer to a move or an undo is lost', async () => {
+  const worker = await mountWorker(main, { host: mockHost(signedIn()) })
+  const todo = { listId: ids.todo, pos: 5 }
+  const doing = { listId: ids.doing, pos: 65536 }
+  for (const [from, to, arrives] of [[todo, doing, true], [todo, doing, false], [doing, todo, true], [doing, todo, false]] as const) {
+    let at: { listId: string; pos: number } = from
+    let puts = 0
+    deps.fetch = async (_url, init) => {
+      if (init.method === 'PUT') {
+        puts += 1
+        at = arrives ? to : at
+        throw new Error('connection lost')
+      }
+      return new Response(JSON.stringify({ idList: at.listId, pos: at.pos }))
+    }
+    const asked = to === doing
+      ? worker.request('card.move', { cardId: ids.card, listId: ids.doing })
+      : worker.request('card.moveBack', { cardId: ids.card, from: todo, to: doing })
+    if (arrives) {
+      assert.deepEqual(await asked, to === doing ? { cardId: ids.card, from: todo, to: doing } : { ok: true })
+    } else {
+      await assert.rejects(asked, /Refresh to see if the card was moved/)
+    }
+    assert.equal(puts, 1)
+  }
   await worker.deactivate()
 })
 

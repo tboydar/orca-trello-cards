@@ -286,14 +286,17 @@ export function closeCard(): void {
   set(notice, null)
 }
 
+/** Trello may be slow, and is asked again when an answer is lost. */
+const TRELLO_WRITE = { timeoutMs: 90_000 }
+
 export const moveCard = (listId: string) =>
   run('Moving card', async () => {
     const current = read(card)
     if (!current || current.listId === listId) {
       return
     }
-    set(lastMove, null)
-    const move = await plugin.request('card.move', { cardId: current.id, listId })
+    // The move before stays undoable until this one is made.
+    const move = await plugin.request('card.move', { cardId: current.id, listId }, TRELLO_WRITE)
     showIn(current.id, listId)
     set(lastMove, move)
   })
@@ -316,10 +319,12 @@ export const undoMove = () =>
       return
     }
     try {
-      await plugin.request('card.moveBack', move)
+      await plugin.request('card.moveBack', move, TRELLO_WRITE)
     } catch (failure) {
       if ((failure as { code?: string }).code === 'conflict') {
         set(lastMove, null)
+        // Shows where it is now, so nobody moves it on from where it is not.
+        await Promise.allSettled([reloadCard(), fetchBoard()])
       }
       throw failure
     }
@@ -387,13 +392,16 @@ export const report = () =>
     if (!current) {
       return
     }
-    set(lastMove, null)
-    const { move, notMoved } = await plugin.request('card.report', {
-      cardId: current.id,
-      workspaceId: current.workspaceId,
-      link: read(reportLink),
-      listId: read(reportList) === STAY ? null : read(reportList)
-    })
+    const { move, notMoved } = await plugin.request(
+      'card.report',
+      {
+        cardId: current.id,
+        workspaceId: current.workspaceId,
+        link: read(reportLink),
+        listId: read(reportList) === STAY ? null : read(reportList)
+      },
+      TRELLO_WRITE
+    )
     set(reportList, STAY)
     if (notMoved) {
       const [first, ...rest] = notMoved.split('\n')

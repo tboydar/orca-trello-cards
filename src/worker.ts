@@ -179,9 +179,22 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
   })
 
+  /** When Trello's answer is lost, one look tells whether the card is `there` all the same. */
+  const orThere = (token: string, cardId: string, there: (now: Place) => boolean) =>
+    async (error: { code?: string }): Promise<Place> => {
+      const now = error.code === 'unavailable' && (await trello.place(token, cardId).catch(() => null))
+      if (now && there(now)) {
+        return now
+      }
+      throw error
+    }
+
   async function move(token: string, cardId: string, listId: string): Promise<Move> {
     const from = await trello.place(token, cardId)
-    return { cardId, from, to: await trello.move(token, cardId, listId, 'bottom') }
+    const to = await trello.move(token, cardId, listId, 'bottom').catch(
+      orThere(token, cardId, (now) => now.listId === listId && from.listId !== listId)
+    )
+    return { cardId, from, to }
   }
 
   orca.panels.handle('card.move', async (input) => {
@@ -197,13 +210,18 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (!Number.isFinite(pos)) {
       throw fail('invalid_params', 'That position is not valid.')
     }
+    const back = (now: Place) => now.listId === listId && now.pos === pos
     await asMember(async ({ token }) => {
+      const now = await trello.place(token, cardId)
+      if (back(now)) {
+        // An undo before this one worked, though its answer was lost.
+        return
+      }
       // Someone else may have moved it since, also within the list. Theirs is the newer choice.
-      const now: Place = await trello.place(token, cardId)
       if (now.listId !== input.to?.listId || now.pos !== input.to.pos) {
         throw fail('conflict', 'The card has been moved again since, so it was left where it is.')
       }
-      await trello.move(token, cardId, listId, pos)
+      await trello.move(token, cardId, listId, pos).catch(orThere(token, cardId, back))
     })
     return { ok: true as const }
   })
@@ -366,7 +384,7 @@ export default function activate(orca: OrcaWorkerApi): void {
           return fail(
             'action_failed',
             error instanceof ChangedAnswer
-              ? 'Orca answered in a way this plugin does not know, perhaps since an update. The agent may be running: open the workspace to check, and use Terminal until the plugin is updated.'
+              ? 'Orca answered in a way this plugin does not know, perhaps since an update. The agent may be running: open the workspace to check. For other cards, choose Terminal until the plugin is updated.'
               : `Orca could not confirm that the agent started. Open the workspace to check.\n${error.message.slice(0, 300)}`
           )
         }

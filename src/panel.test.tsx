@@ -133,6 +133,34 @@ test('reports the work with the link Orca knows, moves the card, and can undo th
   await shown.unmount()
 })
 
+test('a move stays undoable until another one is made', async () => {
+  let fails = false
+  const sent: unknown[] = []
+  const host = mockHost({
+    requests: {
+      ...base,
+      'card.get': { ...detail, workspaceId: 'w1' },
+      'card.move': () => {
+        if (fails) throw hostError('rate_limited', 'No.')
+        return moved
+      },
+      'card.report': { move: null, notMoved: null },
+      'card.moveBack': (input) => (sent.push(input), { ok: true as const })
+    }
+  })
+  const shown = await mount(panel, { host })
+  await shown.press({ type: 'ListItem', label: 'Fix login redirect' })
+  await shown.select({ label: 'List' }, ids.doing)
+  await shown.toggle({ type: 'Collapsible', label: 'Report the work to Trello' })
+  await shown.press({ type: 'Button', text: 'Add comment' })
+  assert.ok(shown.find({ type: 'Button', text: 'Undo move' }))
+  fails = true
+  await shown.select({ label: 'List' }, ids.doing)
+  await shown.press({ type: 'Button', text: 'Undo move' })
+  assert.deepEqual(sent, [moved])
+  await shown.unmount()
+})
+
 test('a report whose move failed says so, and does not offer the same move again', async () => {
   const host = mockHost({
     requests: {
@@ -243,7 +271,8 @@ test('an undo that failed can be tried again, unless the card has moved on', asy
     await shown.press({ type: 'ListItem', label: 'Fix login redirect' })
     await shown.select({ label: 'List' }, ids.doing)
     await shown.press({ type: 'Button', text: 'Undo move' })
-    assert.equal(shown.find({ label: 'List' })?.props.value, ids.doing)
+    // After a conflict the panel shows where the card is by now, which Trello says is "To do".
+    assert.equal(shown.find({ label: 'List' })?.props.value, stays ? ids.doing : ids.todo)
     assert.equal(shown.find({ type: 'Button', text: 'Undo move' }) !== null, stays)
     await shown.unmount()
   }

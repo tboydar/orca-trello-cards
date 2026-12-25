@@ -125,8 +125,8 @@ const zh: Record<string, string> = {
     '對話模式還沒在 Orca {version} 驗證過，因此 agent 會在終端機啟動。',
   'This Orca does not tell its version, so the agent will open in a terminal.':
     '無法得知 Orca 的版本，因此 agent 會在終端機啟動。',
-  'Orca answered in a way this plugin does not know, perhaps since an update. The agent may be running: open the workspace to check, and use Terminal until the plugin is updated.':
-    'Orca 的回應格式和這個外掛認得的不同，可能是 Orca 改版了。agent 也許已在執行：請先開啟工作區查看；外掛更新前，請改用終端機。',
+  'Orca answered in a way this plugin does not know, perhaps since an update. The agent may be running: open the workspace to check. For other cards, choose Terminal until the plugin is updated.':
+    'Orca 的回應格式和這個外掛認得的不同，可能是 Orca 改版了。agent 也許已在執行：請先開啟工作區查看。外掛更新前，其他卡片請選終端機。',
   'Comment on the card that an agent started': '在卡片留言：agent 已開始',
   'Everyone on the board sees the agent, the branch and the time.':
     '看板上所有人都會看到 agent 名稱、branch 和時間。',
