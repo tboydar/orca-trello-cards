@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "trello-cards",
   "name": "Trello Cards",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Unofficial Trello panel: browse a board in Orca's sidebar, move cards between lists, and start a coding agent on a card in its own workspace. Not affiliated with Trello or Atlassian.",
   "author": { "name": "tboydar", "url": "https://github.com/tboydar" },
   "repository": "https://github.com/tboydar/orca-trello-cards",
