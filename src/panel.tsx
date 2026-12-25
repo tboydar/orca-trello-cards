@@ -60,7 +60,7 @@ function UndoMove() {
   if (!move) {
     return null
   }
-  const list = read(board)?.lists.find((item) => item.id === move.to)?.name ?? ''
+  const list = read(board)?.lists.find((item) => item.id === move.to.listId)?.name ?? ''
   return (
     <Callout tone="success">
       <Stack gap="xs">
@@ -113,7 +113,7 @@ export default function Panel() {
       {now?.connected ? <UndoMove /> : null}
       {now?.connected && now.endsAt !== null && now.endsAt - Date.now() < REMIND_MS ? (
         <Callout tone="warning">
-          {t('Your Trello connection ends on {date}. To renew it, disconnect, then connect again.', {
+          {t('Your Trello connection ends by {date}. To renew it, disconnect, then connect again.', {
             date: dateText(now.endsAt)
           })}
         </Callout>

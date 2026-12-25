@@ -2,7 +2,7 @@ import { atom, derived, plugin, read, set, shell, update } from 'orca'
 import { agentChoices, chosenAgent } from './agents'
 import { dateText, t } from './i18n'
 import type { AgentChoice, Board, BoardView, CardDetail, Move, Project } from './protocol'
-import { API_KEY } from './trello'
+import { API_KEY, TOKEN_DAYS } from './trello'
 
 type Session = {
   connected: boolean
@@ -149,7 +149,7 @@ export const authorize = () =>
       key: API_KEY,
       name: 'Card Panel for Orca',
       scope: 'read,write',
-      expiration: '30days',
+      expiration: `${TOKEN_DAYS}days`,
       response_type: 'token'
     })}`
   )
@@ -165,17 +165,17 @@ export const connect = () =>
 export const disconnect = () =>
   run('Disconnecting', async () => {
     set(leaving, false)
-    const { revoked, madeAt } = await plugin.request('session.disconnect')
+    const { revoked, connectedAt } = await plugin.request('session.disconnect')
     forgetAccount()
     if (revoked) {
       tell('Disconnected from Trello.')
     } else {
       tell(
-        madeAt
-          ? 'Token removed from this computer, but Trello could not be told. In your Trello account settings, revoke “Card Panel for Orca”, allowed on {date}.'
+        connectedAt
+          ? 'Token removed from this computer, but Trello could not be told. In your Trello account settings, revoke “Card Panel for Orca”, connected on {date}.'
           : 'Token removed from this computer, but Trello could not be told. In your Trello account settings, revoke “Card Panel for Orca”.',
         'warning',
-        { date: madeAt ? dateText(madeAt) : '' }
+        { date: connectedAt ? dateText(connectedAt) : '' }
       )
     }
   })
@@ -185,7 +185,13 @@ export const refresh = () =>
     set(lastMove, null)
     await fetchBoards()
     if (read(card)) {
-      await Promise.all([reloadCard(), fetchChoices()])
+      // Both to their end, so nothing arrives once the panel is free for something else.
+      const parts = await Promise.allSettled([reloadCard(), fetchChoices()])
+      for (const part of parts) {
+        if (part.status === 'rejected') {
+          throw part.reason
+        }
+      }
     }
   })
 
@@ -216,10 +222,20 @@ async function reloadCard(): Promise<void> {
   const id = read(card)?.id
   if (id) {
     const fresh = await plugin.request('card.get', { cardId: id })
-    changeCard(id, () => fresh)
-    // What was typed stays.
-    update(reportLink, (now) => now || (fresh.review ?? ''))
+    const now = read(card)
+    if (now?.id === id) {
+      set(card, fresh)
+      // What was typed stays, unless it was about another workspace.
+      if (now.workspaceId !== fresh.workspaceId || !read(reportLink)) {
+        newReport(fresh.review)
+      }
+    }
   }
+}
+
+function newReport(review: string | null): void {
+  set(reportLink, review ?? '')
+  set(reportList, STAY)
 }
 
 export const chooseBoard = (id: string) =>
@@ -239,8 +255,7 @@ export const openCard = (id: string) =>
     ])
     set(cardTab, 'description')
     set(comment, false)
-    set(reportLink, detail.review ?? '')
-    set(reportList, STAY)
+    newReport(detail.review)
     set(card, detail)
   })
 
@@ -368,24 +383,31 @@ export const startAgent = () =>
 
 export const report = () =>
   run('Commenting', async () => {
-    const id = read(card)?.id
-    if (!id) {
+    const current = read(card)
+    if (!current) {
       return
     }
     set(lastMove, null)
-    const { move } = await plugin.request('card.report', {
-      cardId: id,
+    const { move, notMoved } = await plugin.request('card.report', {
+      cardId: current.id,
+      workspaceId: current.workspaceId,
       link: read(reportLink),
       listId: read(reportList) === STAY ? null : read(reportList)
     })
-    tell('Comment added.')
     set(reportList, STAY)
+    if (notMoved) {
+      const [first, ...rest] = notMoved.split('\n')
+      const said = [t('The comment was added, but the card may not have moved.'), t(first!), ...rest]
+      set(notice, { text: said.join('\n'), tone: 'warning' })
+    } else {
+      tell('Comment added.')
+    }
     if (move) {
-      showIn(id, move.to)
+      showIn(current.id, move.to.listId)
       set(lastMove, move)
     }
-    // Shows the new comment. It is on the card even when this fails.
-    await reloadCard().catch(() => undefined)
+    // Shows the new comment, and where the card is. The comment is on it even when this fails.
+    await Promise.all([reloadCard(), notMoved ? fetchBoard() : null]).catch(() => undefined)
   })
 
 export const openWorkspace = () =>
@@ -398,9 +420,10 @@ export const openWorkspace = () =>
 
 export const unlinkWorkspace = () =>
   run('Unlinking workspace', async () => {
-    const id = read(card)?.id
-    if (id) {
-      await plugin.request('card.unlink', { cardId: id })
-      changeCard(id, (now) => ({ ...now, workspaceId: null, agentPending: false }))
+    const { id, workspaceId } = read(card) ?? {}
+    if (id && workspaceId) {
+      await plugin.request('card.unlink', { cardId: id, workspaceId })
+      changeCard(id, (now) => ({ ...now, workspaceId: null, agentPending: false, review: null }))
+      newReport(null)
     }
   })

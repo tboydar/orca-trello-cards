@@ -1,5 +1,5 @@
 import type { AgentChoice } from './protocol'
-import { fail, isWebLink } from './trello'
+import { fail, shareable } from './trello'
 
 /** Orca's plugin API always starts agents in a terminal; its command line can start a chat. */
 
@@ -107,10 +107,17 @@ export const cli = {
   wait: (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 }
 
-const startedBy = (launch: Launch | undefined): Started => ({
-  surface: launch?.outcome?.kind === 'terminal' ? 'terminal' : 'chat',
-  promptSent: ['journaled', 'handed-to-terminal'].includes(launch?.prompt?.outcome ?? '')
-})
+/** Only an answer that names where the agent opened shows that one did. */
+function startedBy(launch: Launch | undefined): Started {
+  const kind = launch?.outcome?.kind
+  if (kind !== 'structured' && kind !== 'terminal') {
+    throw new ChangedAnswer()
+  }
+  return {
+    surface: kind === 'terminal' ? 'terminal' : 'chat',
+    promptSent: ['journaled', 'handed-to-terminal'].includes(launch?.prompt?.outcome ?? '')
+  }
+}
 
 /** The command ran, so when the answer is no use, what it did is unknown. */
 function parse(out: string): Reply {
@@ -157,7 +164,11 @@ async function ask(args: string[]): Promise<NonNullable<Reply['result']> | null>
     throw new UnknownOutcome(reply.error.data?.cause ?? reply.error.message)
   }
   if (reply.ok) {
-    return reply.result ?? {}
+    // It did something, so never "nothing was begun".
+    if (!reply.result || typeof reply.result !== 'object') {
+      throw new ChangedAnswer()
+    }
+    return reply.result
   }
   if (NOT_BEGUN.includes(reply.error?.code ?? '')) {
     return null
@@ -248,7 +259,7 @@ export async function linkedReview(workspaceId: string): Promise<string | null> 
   )
   const items = Array.isArray(found?.references) ? found.references : []
   const url = items.find((item) => item?.type === 'pr' || item?.type === 'mr')?.url
-  return typeof url === 'string' && isWebLink(url) ? url : null
+  return typeof url === 'string' ? shareable(url) : null
 }
 
 /**
@@ -264,7 +275,9 @@ export async function wakeChat(workspaceId: string, prompt: string): Promise<boo
   const listed = await result<{ agents?: { kind?: string; orcaSessionId?: string }[] }>([
     'agent', 'list', '--worktree', workspaceId
   ])
-  const chats = (listed?.agents ?? []).filter((agent) => agent.kind === 'chat')
+  const chats = (Array.isArray(listed?.agents) ? listed.agents : []).filter(
+    (agent) => agent?.kind === 'chat'
+  )
   const id = chats[0]?.orcaSessionId
   if (chats.length !== 1 || !id) {
     return false
@@ -273,12 +286,12 @@ export async function wakeChat(workspaceId: string, prompt: string): Promise<boo
   let woken = false
   for (let look = 0; look < LOOKS; look += 1) {
     const chat = await read(id)
-    const entries = chat?.entries ?? []
+    const entries = Array.isArray(chat?.entries) ? chat.entries : []
     if (chat && entries[0]?.text?.trim() !== prompt.trim()) {
       return false
     }
-    // Tool calls have no role. A message without one says nothing about who wrote it.
-    if (entries.some(({ kind, role }) => (role ? role !== 'user' : kind !== 'message'))) {
+    // Tool calls have a kind but no role. A message without a role says nothing about who wrote it.
+    if (entries.some(({ kind, role }) => (role ? role !== 'user' : kind && kind !== 'message'))) {
       return true
     }
     // A chat that is starting has a state; one that was never started has none.

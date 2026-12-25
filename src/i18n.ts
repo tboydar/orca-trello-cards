@@ -83,12 +83,12 @@ const zh: Record<string, string> = {
   'Opening workspace': '開啟工作區中',
   'Something went wrong.': '發生錯誤。',
   'Disconnected from Trello.': '已中斷 Trello 連線。',
-  'Token removed from this computer, but Trello could not be told. In your Trello account settings, revoke “Card Panel for Orca”, allowed on {date}.':
-    'token 已從這台電腦刪除，但無法通知 Trello。請到 Trello 帳號設定，撤銷 {date} 授權的「Card Panel for Orca」。',
+  'Token removed from this computer, but Trello could not be told. In your Trello account settings, revoke “Card Panel for Orca”, connected on {date}.':
+    'token 已從這台電腦刪除，但無法通知 Trello。請到 Trello 帳號設定，撤銷 {date} 連接的「Card Panel for Orca」。',
   'Token removed from this computer, but Trello could not be told. In your Trello account settings, revoke “Card Panel for Orca”.':
     'token 已從這台電腦刪除，但無法通知 Trello。請到 Trello 帳號設定撤銷「Card Panel for Orca」。',
-  'Your Trello connection ends on {date}. To renew it, disconnect, then connect again.':
-    'Trello 連線將在 {date} 到期。要續用請先中斷連線，再重新連接。',
+  'Your Trello connection ends by {date}. To renew it, disconnect, then connect again.':
+    'Trello 連線最晚在 {date} 到期。要續用請先中斷連線，再重新連接。',
   'This card already has a workspace.': '這張卡片已經有工作區了。',
   'No answer from Trello. Refresh to see if the card was added before you try again.':
     'Trello 沒有回應。請先重新整理，確認卡片有沒有新增，再決定是否重試。',
@@ -141,8 +141,12 @@ const zh: Record<string, string> = {
   'Add comment': '新增留言',
   Commenting: '留言中',
   'Comment added.': '留言已新增。',
-  'That is not a web address.': '這不是有效的網址。',
-  'The comment was added, but the card was not moved.': '留言已新增，但卡片沒有移動。',
+  'That is not a web address without a password in it.': '這不是有效的網址，或網址裡含有密碼。',
+  'The comment was added, but the card may not have moved.': '留言已新增，但卡片可能沒有移動。',
+  'No answer from Trello. Refresh to see if the card was moved before you try again.':
+    'Trello 沒有回應。請先重新整理，確認卡片有沒有移動，再決定是否重試。',
+  'This card has another workspace by now. Refresh to see it.':
+    '這張卡片已經換了工作區。請重新整理後再看。',
   "No answer from Trello. Look at the card's comments before you try again.":
     'Trello 沒有回應。請先查看卡片的留言，再決定是否重試。',
   'Open in': '開啟方式',

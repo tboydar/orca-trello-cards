@@ -1,5 +1,5 @@
 // Trello REST client. Runs only in the worker, so the token never reaches the panel after connect.
-import type { Board, BoardView, Card, CardDetail, Move } from './protocol'
+import type { Board, BoardView, Card, CardDetail, Place } from './protocol'
 
 /** Public by design: a Trello API key identifies the app and grants no access without a token.
  *  https://developer.atlassian.com/cloud/trello/guides/rest-api/authorization */
@@ -15,6 +15,8 @@ const NAMES_BYTES = 50_000
 const MAX_ITEMS = 2000
 const MAX_COMMENTS = 30
 const MAX_COMMENT_TEXT = 4000
+const MAX_NAME = 500
+const MAX_LABEL = 100
 
 type Fetch = (url: string, init: RequestInit) => Promise<Response>
 /** Tests replace `fetch` here. */
@@ -29,8 +31,6 @@ export function fail(code: string, message: string, retryAfterMs?: number): Erro
 
 const cut = (text: string, length: number) =>
   text.length > length ? `${text.slice(0, length)}…` : text
-
-const time = (text: string | null | undefined): number | null => Date.parse(text ?? '') || null
 
 /** The leading items that fit in `bytes` of JSON. */
 function fit<T>(items: T[], bytes: number): T[] {
@@ -51,6 +51,15 @@ export function isWebLink(url: string): boolean {
   }
 }
 
+/** A web address that can go on a card for all to see: none that holds a password. */
+export function shareable(url: string): string | null {
+  if (!isWebLink(url)) {
+    return null
+  }
+  const { username, password, href } = new URL(url)
+  return username || password ? null : href
+}
+
 export function requireId(value: unknown, what: string): string {
   if (typeof value !== 'string' || !/^[0-9a-f]{24}$/i.test(value)) {
     throw fail('invalid_params', `That ${what} id is not valid.`)
@@ -66,13 +75,19 @@ export function requireToken(value: unknown): string {
   return token
 }
 
+/** Trello may have done what was asked, although no proper answer came. */
+const unsure = (error: Error) => Object.assign(error, { unsure: true })
+/** For requests that change something: says to look first, so nothing is done twice. */
+const lookFirst = (message: string) => (error: { unsure?: boolean }) => {
+  throw error.unsure ? fail('unavailable', message) : error
+}
+
 async function call<T>(token: string, method: string, path: string, body?: object): Promise<T> {
   let response: Response
   try {
     response = await deps.fetch(`${BASE}${path}`, {
       method,
-      // In a header, not the query string, so the token stays out of URLs. Only `dates` and `revoke`,
-      // which are about the token itself, cannot avoid it.
+      // In a header, not the query string, so the token stays out of URLs. Only `revoke` cannot avoid it.
       headers: {
         Accept: 'application/json',
         Authorization: `OAuth oauth_consumer_key="${API_KEY}", oauth_token="${token}"`,
@@ -83,16 +98,18 @@ async function call<T>(token: string, method: string, path: string, body?: objec
     })
   } catch {
     // The cause is not repeated: a fetch error can quote the request.
-    throw fail('unavailable', 'Could not reach Trello. Check your connection and try again.')
+    throw unsure(fail('unavailable', 'Could not reach Trello. Check your connection and try again.'))
   }
   if (response.ok) {
     try {
       return (await response.json()) as T
     } catch (error) {
       // The connection can drop, or something in between can answer with a page of its own.
-      throw error instanceof SyntaxError
-        ? fail('action_failed', 'Trello answered with an error.')
-        : fail('unavailable', 'Could not reach Trello. Check your connection and try again.')
+      throw unsure(
+        error instanceof SyntaxError
+          ? fail('action_failed', 'Trello answered with an error.')
+          : fail('unavailable', 'Could not reach Trello. Check your connection and try again.')
+      )
     }
   }
   const detail = (await response.text().catch(() => '')).toLowerCase()
@@ -112,7 +129,8 @@ async function call<T>(token: string, method: string, path: string, body?: objec
   if (response.status === 429) {
     throw fail('rate_limited', 'Trello is limiting requests. Try again in a few seconds.', 10_000)
   }
-  throw fail('action_failed', `Trello answered with an error.\nHTTP ${response.status}`)
+  const error = fail('action_failed', `Trello answered with an error.\nHTTP ${response.status}`)
+  throw response.status >= 500 ? unsure(error) : error
 }
 
 type RawCard = {
@@ -135,39 +153,31 @@ type RawDetail = RawCard & {
 }
 const CARD_FIELDS = 'idShort,name,idList,due,dueComplete,idMembers,labels'
 
+const labelNames = (raw: RawCard) =>
+  (raw.labels ?? []).map((label) => label.name || label.color || '').filter(Boolean)
+
 function toCard(raw: RawCard, memberId: string): Card {
   return {
     id: raw.id,
     number: raw.idShort,
-    name: cut(raw.name, 500),
+    name: cut(raw.name, MAX_NAME),
     listId: raw.idList,
     due: raw.due,
     dueComplete: raw.dueComplete === true,
-    // Kept apart, so a label whose name holds a comma stays one label.
-    labels: fit(
-      (raw.labels ?? []).map((label) => cut(label.name || label.color || '', 300)).filter(Boolean),
-      300
-    ),
+    // Kept apart, so a label whose name holds a comma stays one label. Any one fits by itself.
+    labels: fit(labelNames(raw).map((label) => cut(label, MAX_LABEL)), 900),
     mine: (raw.idMembers ?? []).includes(memberId)
   }
 }
 
 export type CardText = Omit<CardDetail, 'workspaceId' | 'agentPending' | 'prompt' | 'review'>
 
+/** How long a token lasts: the longest Trello offers short of `never`. */
+export const TOKEN_DAYS = 30
+
 export const trello = {
   me: (token: string) =>
     call<{ id: string; fullName: string }>(token, 'GET', '/members/me?fields=fullName'),
-  /** When the token was made and when it ends. Null when it never ends, or Trello does not say. */
-  dates: (token: string) =>
-    call<{ dateCreated?: string; dateExpires?: string | null }>(
-      token,
-      'GET',
-      `/tokens/${token}?fields=dateCreated,dateExpires`
-    ).then(
-      (raw) => ({ madeAt: time(raw.dateCreated), endsAt: time(raw.dateExpires) }),
-      // Only a reminder depends on this, so it does not stand in the way of connecting.
-      () => ({ madeAt: null, endsAt: null })
-    ),
   /** Whether Trello confirmed the token no longer works. */
   revoke: (token: string) =>
     call<unknown>(token, 'DELETE', `/tokens/${token}`).then(
@@ -216,19 +226,26 @@ export const trello = {
       'GET',
       `/cards/${cardId}?fields=${CARD_FIELDS},desc,shortUrl&members=true&member_fields=fullName&checklists=all&attachments=true&attachment_fields=name,url,bytes&actions=commentCard&actions_limit=${MAX_COMMENTS + 1}`
     )
+    // Any text cut short here makes the card say so.
+    let shortened = raw.name.length > MAX_NAME ||
+      labelNames(raw).some((label) => label.length > MAX_LABEL)
+    const clip = (text: string, length: number) => {
+      shortened ||= text.length > length
+      return cut(text, length)
+    }
     const allComments = raw.actions ?? []
     const comments = fit(
       allComments.slice(0, MAX_COMMENTS).map((action) => ({
         author: action.memberCreator?.fullName ?? '',
         at: Date.parse(action.date),
-        text: cut(action.data.text ?? '', MAX_COMMENT_TEXT)
+        text: clip(action.data.text ?? '', MAX_COMMENT_TEXT)
       })),
       CARD_PART_BYTES
     )
     const allItems = (raw.checklists ?? []).flatMap((list, at) =>
       (list.checkItems ?? []).map((item) => ({
         at,
-        name: cut(item.name, 1000),
+        name: clip(item.name, 1000),
         done: item.state === 'complete'
       }))
     )
@@ -236,31 +253,28 @@ export const trello = {
     // Anyone on the board can attach a link, so only web addresses are offered to open.
     const links = (raw.attachments ?? []).filter((item) => isWebLink(item.url))
     const attachments = fit(
-      links.map(({ name, url, bytes }) => ({ name: cut(name || url, 300), url, bytes })),
+      links.map(({ name, url, bytes }) => ({ name: clip(name || url, 300), url, bytes })),
       CARD_PART_BYTES
     )
-    const description = raw.desc ?? ''
+    const description = clip(raw.desc ?? '', 20_000)
+    const checklists = (raw.checklists ?? []).slice(0, 200).map((list, at) => ({
+      name: clip(list.name, 100),
+      items: items.filter((item) => item.at === at).map(({ name, done }) => ({ name, done }))
+    }))
     const allMembers = (raw.members ?? []).map((member) => member.fullName)
     const members = fit(allMembers, NAMES_BYTES)
     const base = toCard(raw, memberId)
-    const allLabels = (raw.labels ?? [])
-      .map((label) => label.name || label.color || '')
-      .filter(Boolean)
-    const labelsCut = base.labels.length < allLabels.length ||
-      allLabels.some((label) => label.length > 300)
     return {
       ...base,
-      description: cut(description, 20_000),
+      description,
       url: raw.shortUrl,
       members,
       attachments,
       comments,
       moreComments: comments.length < allComments.length,
-      checklists: (raw.checklists ?? []).slice(0, 200).map((list, at) => ({
-        name: cut(list.name, 100),
-        items: items.filter((item) => item.at === at).map(({ name, done }) => ({ name, done }))
-      })),
-      truncated: description.length > 20_000 || members.length < allMembers.length || labelsCut ||
+      checklists,
+      truncated: shortened || members.length < allMembers.length ||
+        base.labels.length < labelNames(raw).length ||
         items.length < allItems.length || attachments.length < links.length ||
         (raw.checklists ?? []).length > 200
     }
@@ -271,24 +285,18 @@ export const trello = {
       name,
       desc,
       pos: 'bottom'
-    }).catch((error: { code?: string }) => {
-      // Trello may have added it before the answer was lost.
-      throw error.code === 'unavailable'
-        ? fail('unavailable', 'No answer from Trello. Refresh to see if the card was added before you try again.')
-        : error
-    }),
+    }).catch(
+      lookFirst('No answer from Trello. Refresh to see if the card was added before you try again.')
+    ),
   comment: (token: string, cardId: string, text: string) =>
     call<unknown>(
       token,
       'POST',
       `/cards/${cardId}/actions/comments?${new URLSearchParams({ text })}`
-    ).catch((error: { code?: string }) => {
-      // Trello may have added it before the answer was lost.
-      throw error.code === 'unavailable'
-        ? fail('unavailable', "No answer from Trello. Look at the card's comments before you try again.")
-        : error
-    }),
-  async place(token: string, cardId: string): Promise<Move['from']> {
+    ).catch(
+      lookFirst("No answer from Trello. Look at the card's comments before you try again.")
+    ),
+  async place(token: string, cardId: string): Promise<Place> {
     const raw = await call<{ idList: string; pos: number }>(
       token,
       'GET',
@@ -296,6 +304,10 @@ export const trello = {
     )
     return { listId: raw.idList, pos: raw.pos }
   },
-  move: (token: string, cardId: string, listId: string, pos: number | 'bottom') =>
-    call<unknown>(token, 'PUT', `/cards/${cardId}`, { idList: listId, pos })
+  /** Answers where the card is now. */
+  move: (token: string, cardId: string, listId: string, pos: number | 'bottom'): Promise<Place> =>
+    call<{ idList: string; pos: number }>(token, 'PUT', `/cards/${cardId}`, { idList: listId, pos }).then(
+      (raw) => ({ listId: raw.idList, pos: raw.pos }),
+      lookFirst('No answer from Trello. Refresh to see if the card was moved before you try again.')
+    )
 }

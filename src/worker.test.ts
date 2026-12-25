@@ -43,27 +43,20 @@ const rawCard = {
 }
 
 test('connect checks the token, stores it as a secret and keeps it out of the URL', async () => {
-  const madeAt = '2026-12-01T04:00:00.000Z'
-  const endsAt = '2026-12-31T04:00:00.000Z'
-  const seen = fakeTrello({
-    'GET /members/me': { body: { id: ids.me, fullName: 'Sam Lee' } },
-    [`GET /tokens/${token}`]: { body: { dateCreated: madeAt, dateExpires: endsAt } }
-  })
+  const seen = fakeTrello({ 'GET /members/me': { body: { id: ids.me, fullName: 'Sam Lee' } } })
   const host = mockHost()
   const worker = await mountWorker(main, { host })
-  assert.deepEqual(await worker.request('session.connect', { token: ` ${token}\n` }), {
-    name: 'Sam Lee',
-    endsAt: Date.parse(endsAt)
-  })
-  assert.deepEqual(JSON.parse(String(host.data().secrets['trello.session'])), {
-    token,
-    member: { id: ids.me, name: 'Sam Lee' },
-    madeAt: Date.parse(madeAt),
-    endsAt: Date.parse(endsAt)
-  })
-  assert.equal((await worker.request('session.get')).endsAt, Date.parse(endsAt))
+  const from = Date.now()
+  const { name, endsAt } = await worker.request('session.connect', { token: ` ${token}\n` })
+  assert.equal(name, 'Sam Lee')
+  const { connectedAt, ...saved } = JSON.parse(String(host.data().secrets['trello.session']))
+  assert.deepEqual(saved, { token, member: { id: ids.me, name: 'Sam Lee' } })
+  assert.ok(connectedAt >= from && connectedAt <= Date.now())
+  // The link asks for a token of 30 days, made just before this.
+  assert.equal(endsAt, connectedAt + 30 * 24 * 60 * 60 * 1000)
+  assert.equal((await worker.request('session.get')).endsAt, endsAt)
   assert.ok(!JSON.stringify(host.data().storage).includes(token))
-  assert.ok(!seen[0]!.url.includes(token))
+  assert.ok(seen.length > 0 && seen.every(({ url }) => !url.includes(token)))
   assert.equal(
     (seen[0]!.init.headers as Record<string, string>).Authorization,
     `OAuth oauth_consumer_key="${API_KEY}", oauth_token="${token}"`
@@ -71,18 +64,11 @@ test('connect checks the token, stores it as a secret and keeps it out of the UR
   await worker.deactivate()
 })
 
-test('connects with a token that never ends, or whose dates Trello does not give', async () => {
-  const me = { 'GET /members/me': { body: { id: ids.me, fullName: 'Sam Lee' } } }
-  for (const answers of [
-    { ...me, [`GET /tokens/${token}`]: { body: { dateCreated: 'x', dateExpires: null } } },
-    { ...me, [`GET /tokens/${token}`]: { status: 500, body: '' } }
-  ]) {
-    fakeTrello(answers)
-    const worker = await mountWorker(main, { host: mockHost() })
-    assert.deepEqual(await worker.request('session.connect', { token }), { name: 'Sam Lee', endsAt: null })
-    assert.equal((await worker.request('session.get')).connected, true)
-    await worker.deactivate()
-  }
+test('a session of 0.1.0 stays connected, and has no end', async () => {
+  const worker = await mountWorker(main, { host: mockHost(signedIn()) })
+  const now = await worker.request('session.get')
+  assert.deepEqual([now.connected, now.endsAt], [true, null])
+  await worker.deactivate()
 })
 
 test('a refused token is not stored', async () => {
@@ -101,7 +87,7 @@ test('disconnect removes the token even when Trello is unreachable', async () =>
   }
   const host = mockHost(signedIn())
   const worker = await mountWorker(main, { host })
-  assert.deepEqual(await worker.request('session.disconnect'), { revoked: false, madeAt: null })
+  assert.deepEqual(await worker.request('session.disconnect'), { revoked: false, connectedAt: null })
   assert.deepEqual(host.data().secrets, {})
   await worker.deactivate()
 })
@@ -117,10 +103,40 @@ test('a damaged session record is forgotten instead of wedging the panel', async
     const host = mockHost({ secrets: { 'trello.session': saved } })
     const worker = await mountWorker(main, { host })
     assert.equal((await worker.request('session.get')).connected, false, saved)
+    await new Promise((done) => setTimeout(done, 0))
     assert.deepEqual(host.data().secrets, {}, saved)
     await assert.rejects(worker.request('boards.list'), /Connect your Trello account first/)
     await worker.deactivate()
   }
+})
+
+/** Storage or secrets kept in `data`; `before` runs ahead of each write, and may wait or throw. */
+function kept(area: 'storage' | 'secrets', data: Map<string, unknown>, before: (what: string) => unknown) {
+  return {
+    [`${area}.get`]: ({ key }: { key: string }) => ({ value: data.get(key) ?? null }),
+    [`${area}.set`]: async ({ key, value }: { key: string; value: unknown }) => {
+      await before(`set ${key}`)
+      data.set(key, value)
+      return { ok: true }
+    },
+    [`${area}.delete`]: async ({ key }: { key: string }) => {
+      await before(`delete ${key}`)
+      data.delete(key)
+      return { ok: true }
+    }
+  }
+}
+
+test('forgetting a damaged session never takes the one another panel saves meanwhile', async () => {
+  fakeTrello({ 'GET /members/me': { body: { id: ids.me, fullName: 'Sam Lee' } } })
+  const secrets = new Map<string, unknown>([['trello.session', 'not json']])
+  // Deleting is slow, so a connect has every chance to come in between.
+  const slow = (what: string) => what.startsWith('delete') && new Promise((done) => setTimeout(done, 20))
+  const worker = await mountWorker(main, { host: mockHost({ results: kept('secrets', secrets, slow) }) })
+  await Promise.all([worker.request('session.get'), worker.request('session.connect', { token })])
+  await new Promise((done) => setTimeout(done, 40))
+  assert.equal((await worker.request('session.get')).connected, true)
+  await worker.deactivate()
 })
 
 test('loads a board, and moves a card', async () => {
@@ -128,7 +144,7 @@ test('loads a board, and moves a card', async () => {
     [`GET /boards/${ids.board}/lists`]: { body: [{ id: ids.todo, name: 'To do' }] },
     [`GET /boards/${ids.board}/cards`]: { body: [rawCard] },
     [`GET /cards/${ids.card}`]: { body: { idList: ids.todo, pos: 16384.5 } },
-    [`PUT /cards/${ids.card}`]: { body: {} },
+    [`PUT /cards/${ids.card}`]: { body: { idList: ids.doing, pos: 65536 } },
     'POST /cards': { body: { id: ids.other } }
   })
   const worker = await mountWorker(main, { host: mockHost(signedIn()) })
@@ -136,7 +152,7 @@ test('loads a board, and moves a card', async () => {
   assert.equal(board.cards[0]!.mine, true)
   assert.deepEqual(board.cards[0]!.labels, ['red'])
   const move = await worker.request('card.move', { cardId: ids.card, listId: ids.doing })
-  assert.deepEqual(move, { cardId: ids.card, from: { listId: ids.todo, pos: 16384.5 }, to: ids.doing })
+  assert.deepEqual(move, { cardId: ids.card, from: { listId: ids.todo, pos: 16384.5 }, to: { listId: ids.doing, pos: 65536 } })
   assert.deepEqual(JSON.parse(String(seen.at(-1)!.init.body)), { idList: ids.doing, pos: 'bottom' })
   assert.deepEqual(
     await worker.request('card.create', { listId: ids.todo, name: ' New ', description: '' }),
@@ -148,19 +164,21 @@ test('loads a board, and moves a card', async () => {
 })
 
 test('puts a moved card back in its place, unless it was moved again since', async () => {
-  const move = { cardId: ids.card, from: { listId: ids.todo, pos: 16384.5 }, to: ids.doing }
+  const move = { cardId: ids.card, from: { listId: ids.todo, pos: 16384.5 }, to: { listId: ids.doing, pos: 99 } }
   const worker = await mountWorker(main, { host: mockHost(signedIn()) })
-  const now = (idList: string) =>
+  const now = (idList: string, pos = 99) =>
     fakeTrello({
-      [`GET /cards/${ids.card}`]: { body: { idList, pos: 99 } },
-      [`PUT /cards/${ids.card}`]: { body: {} }
+      [`GET /cards/${ids.card}`]: { body: { idList, pos } },
+      [`PUT /cards/${ids.card}`]: { body: { idList: ids.todo, pos: 16384.5 } }
     })
   let seen = now(ids.doing)
   await worker.request('card.moveBack', move)
   assert.deepEqual(JSON.parse(String(seen.at(-1)!.init.body)), { idList: ids.todo, pos: 16384.5 })
-  seen = now(ids.other)
-  await assert.rejects(worker.request('card.moveBack', move), (e) => (e as { code: string }).code === 'conflict')
-  assert.ok(seen.every(({ init }) => init.method === 'GET'))
+  for (const [list, pos] of [[ids.other, 99], [ids.doing, 5]] as const) {
+    seen = now(list, pos)
+    await assert.rejects(worker.request('card.moveBack', move), (e) => (e as { code: string }).code === 'conflict')
+    assert.ok(seen.every(({ init }) => init.method === 'GET'))
+  }
   await assert.rejects(
     worker.request('card.moveBack', { ...move, from: { listId: ids.todo, pos: 'top' as never } }),
     /position is not valid/
@@ -184,31 +202,46 @@ test('reads comments and attachments, and offers only web links', async () => {
   assert.equal(card.comments.length, 30)
   assert.equal(card.moreComments, true)
   assert.equal(card.comments[0]!.text.length, 4001)
+  assert.equal(card.truncated, true)
   assert.deepEqual(card.attachments.map((item) => item.name), ['a.png'])
   await worker.deactivate()
 })
 
-test('keeps a label with a comma whole, and says when the description or members are cut', async () => {
-  const labelled = { ...rawCard, labels: [{ name: 'needs, review' }, { name: 'bug' }] }
+test('keeps a label with a comma whole, and a long one does not hide the next', async () => {
+  const labels = [{ name: 'needs, review' }, { name: '長'.repeat(101) }, { name: 'bug' }]
   fakeTrello({
     [`GET /boards/${ids.board}/lists`]: { body: [{ id: ids.todo, name: 'To do' }] },
-    [`GET /boards/${ids.board}/cards`]: { body: [labelled] },
-    [`GET /cards/${ids.card}`]: {
-      body: {
-        ...labelled,
-        desc: 'x'.repeat(20_001),
-        members: Array.from({ length: 200 }, () => ({ fullName: 'y'.repeat(300) }))
-      }
-    }
+    [`GET /boards/${ids.board}/cards`]: { body: [{ ...rawCard, labels }] }
   })
   const worker = await mountWorker(main, { host: mockHost(signedIn()) })
   const board = await worker.request('board.get', { boardId: ids.board })
-  assert.deepEqual(board.cards[0]!.labels, ['needs, review', 'bug'])
-  const card = await worker.request('card.get', { cardId: ids.card })
-  assert.deepEqual(card.labels, ['needs, review', 'bug'])
-  assert.equal(card.description.length, 20_001)
-  assert.ok(card.members.length < 200)
-  assert.equal(card.truncated, true)
+  assert.deepEqual(board.cards[0]!.labels, ['needs, review', `${'長'.repeat(100)}…`, 'bug'])
+  await worker.deactivate()
+})
+
+test('says so when any one part of a card is cut, and only then', async () => {
+  const long = (length: number) => 'x'.repeat(length)
+  const comment = (text: string) => ({ date: '2026-12-20T03:00:00.000Z', data: { text }, memberCreator: { fullName: 'Mei' } })
+  const file = (name: string) => ({ name, url: 'https://trello.com/a.png', bytes: 10 })
+  const list = (name: string, item: string) => ({ name, checkItems: [{ name: item, state: 'complete' }] })
+  const worker = await mountWorker(main, { host: mockHost(signedIn()) })
+  for (const [part, cut] of [
+    [{}, false],
+    [{ name: long(500), desc: long(20_000), labels: [{ name: long(100) }], actions: [comment(long(4000))],
+      attachments: [file(long(300))], checklists: [list(long(100), long(1000))] }, false],
+    [{ name: long(501) }, true],
+    [{ desc: long(20_001) }, true],
+    [{ labels: [{ name: long(101) }] }, true],
+    [{ members: Array.from({ length: 200 }, () => ({ fullName: long(300) })) }, true],
+    [{ actions: [comment(long(4001))] }, true],
+    [{ attachments: [file(long(301))] }, true],
+    [{ checklists: [list(long(101), 'a')] }, true],
+    [{ checklists: [list('a', long(1001))] }, true]
+  ] as const) {
+    fakeTrello({ [`GET /cards/${ids.card}`]: { body: { ...rawCard, ...part } } })
+    const card = await worker.request('card.get', { cardId: ids.card })
+    assert.equal(card.truncated, cut, Object.keys(part).join())
+  }
   await worker.deactivate()
 })
 
@@ -339,7 +372,7 @@ test('reports the work with its branch and link, then moves the card', async () 
     [`GET /cards/${ids.card}`]: { body: { ...rawCard, pos: 5 } },
     [`POST /cards/${ids.card}/actions/comments`]: { body: {} }
   }
-  let seen = fakeTrello({ ...answers, [`PUT /cards/${ids.card}`]: { body: {} } })
+  let seen = fakeTrello({ ...answers, [`PUT /cards/${ids.card}`]: { body: { idList: ids.doing, pos: 65536 } } })
   const row = { id: 'w1', kind: 'worktree', name: 'x', path: '/Users/me/x', branch: 'refs/heads/me/x', hostId: 'local' }
   const host = mockHost({
     ...signedIn(),
@@ -348,8 +381,10 @@ test('reports the work with its branch and link, then moves the card', async () 
   })
   const worker = await mountWorker(main, { host })
   assert.equal((await worker.request('card.get', { cardId: ids.card })).review, link)
-  assert.deepEqual(await worker.request('card.report', { cardId: ids.card, link: ` ${link} `, listId: ids.doing }), {
-    move: { cardId: ids.card, from: { listId: ids.todo, pos: 5 }, to: ids.doing }
+  const report = { cardId: ids.card, workspaceId: 'w1', link: ` ${link} `, listId: ids.doing }
+  assert.deepEqual(await worker.request('card.report', report), {
+    move: { cardId: ids.card, from: { listId: ids.todo, pos: 5 }, to: { listId: ids.doing, pos: 65536 } },
+    notMoved: null
   })
   const text = () => new URL(seen.find(({ init }) => init.method === 'POST')!.url).searchParams.get('text')
   assert.equal(
@@ -357,16 +392,118 @@ test('reports the work with its branch and link, then moves the card', async () 
     `🤖 **Trello Cards for Orca**: the work on this card is ready for review.\n\n- Branch: \`me/x\`\n- Pull request: ${link}`
   )
 
-  // The move fails after the comment, and the person learns both.
+  // The move fails after the comment, or may have worked although the answer was lost.
+  for (const [answer, says] of [
+    [{ status: 404, body: '' }, /could not find/],
+    [{ status: 502, body: '' }, /Refresh to see if the card was moved/],
+    [{ body: 'no json' }, /Refresh to see if the card was moved/]
+  ] as const) {
+    seen = fakeTrello({ ...answers, [`PUT /cards/${ids.card}`]: answer })
+    const { move, notMoved } = await worker.request('card.report', { ...report, link: '' })
+    assert.equal(move, null)
+    assert.match(notMoved!, says)
+    assert.ok(!text()!.includes('Pull request'))
+  }
+  // Nothing is written for a link nobody should see, or about a workspace the card no longer has.
   seen = fakeTrello(answers)
-  await assert.rejects(
-    worker.request('card.report', { cardId: ids.card, link: '', listId: ids.doing }),
-    /comment was added, but the card was not moved/
-  )
-  assert.ok(!text()!.includes('Pull request'))
-  seen = fakeTrello(answers)
-  await assert.rejects(worker.request('card.report', { cardId: ids.card, link: 'file:///etc', listId: null }), /web address/)
+  for (const bad of ['file:///etc', 'https://me:secret@example.com/pull/7', 'https://token@example.com/7']) {
+    await assert.rejects(worker.request('card.report', { ...report, link: bad }), /web address/)
+  }
+  await assert.rejects(worker.request('card.report', { ...report, workspaceId: 'w0' }), /another workspace/)
   assert.deepEqual(seen, [])
+  // A comment that may be there is not a plain failure.
+  for (const answer of [{ status: 503, body: '' }, { body: '' }]) {
+    fakeTrello({ ...answers, [`POST /cards/${ids.card}/actions/comments`]: answer })
+    await assert.rejects(worker.request('card.report', report), /Look at the card's comments/)
+  }
+  await worker.deactivate()
+})
+
+test('offers no pull request link that holds a password', async () => {
+  fakeTrello({ [`GET /cards/${ids.card}`]: { body: rawCard } })
+  cli.run = async () =>
+    JSON.stringify({ ok: true, result: { references: [{ type: 'pr', url: 'https://me:secret@example.com/pull/7' }] } })
+  const row = { id: 'w1', kind: 'worktree', name: 'x', path: '/x', branch: 'x', hostId: 'local' }
+  const host = mockHost({
+    ...signedIn(),
+    storage: { [`workspace.${ids.card}`]: { id: 'w1', hostId: 'local' } },
+    results: { 'workspace.list': { workspaces: [row], truncated: false } }
+  })
+  const worker = await mountWorker(main, { host })
+  assert.equal((await worker.request('card.get', { cardId: ids.card })).review, null)
+  await worker.deactivate()
+})
+
+test('comments as the account that asked, or not at all', async () => {
+  const other = token.replace(/./, 'z')
+  const seen = fakeTrello({
+    [`GET /cards/${ids.card}`]: { body: rawCard },
+    [`POST /cards/${ids.card}/actions/comments`]: { body: {} },
+    'GET /members/me': { body: { id: ids.other, fullName: 'Someone else' } }
+  })
+  const host = startHost()
+  const worker = await mountWorker(main, { host })
+  const { prompt } = await worker.request('card.get', { cardId: ids.card })
+  // Another panel connects someone else while the workspace is being made.
+  cli.run = async () => {
+    await worker.request('session.connect', { token: other })
+    return null
+  }
+  const started = await worker.request('card.start', { ...startInput, prompt, comment: true })
+  assert.deepEqual([started.workspaceId, started.commented], ['w1', false])
+  assert.ok(seen.every(({ init }) => init.method === 'GET'))
+  await worker.deactivate()
+})
+
+test('storage that fails neither blocks the next start nor offers a second agent', async () => {
+  fakeTrello({ [`GET /cards/${ids.card}`]: { body: rawCard } })
+  const link = `workspace.${ids.card}`
+  const pending = `pending.${ids.card}`
+  const ready = { id: 'w', hostId: 'local' }
+  for (const [before, fails, says, made, launched, after] of [
+    // Nothing was made yet, and the workspace's name is free again.
+    [{}, `set ${pending}`, /disk full/, 0, 0, [null, false]],
+    // The agent runs, so the card counts as started.
+    [{}, `set ${link}`, /could not confirm/, 1, 0, ['w1', false]],
+    // Refused before the launch, so trying again is safe.
+    [{ [link]: ready, [pending]: true }, `delete ${pending}`, /disk full/, 0, 0, ['w', true]]
+  ] as const) {
+    const data = new Map<string, unknown>([
+      ['trello.session', signedIn().secrets['trello.session']],
+      ...Object.entries(before)
+    ])
+    let broken = true
+    const host = startHost()
+    const results = kept('storage', data, (what) => {
+      if (broken && what === fails) {
+        broken = false
+        throw hostError('action_failed', 'disk full')
+      }
+    })
+    Object.entries(results).forEach(([method, answer]) => host.respond(method, answer))
+    const worker = await mountWorker(main, { host })
+    const { prompt } = await worker.request('card.get', { cardId: ids.card })
+    const input = { ...startInput, prompt }
+    await assert.rejects(worker.request('card.start', input), says)
+    assert.equal(host.callsOf('workspace.create').length, made, fails)
+    assert.equal(host.callsOf('agent.launch').length, launched, fails)
+    const now = await worker.request('card.get', { cardId: ids.card })
+    assert.deepEqual([now.workspaceId, now.agentPending], [...after], fails)
+    // Storage works again: at most one agent in all.
+    await worker.request('card.start', input)
+    assert.equal(host.callsOf('workspace.create').length + host.callsOf('agent.launch').length, 1, fails)
+    await worker.deactivate()
+  }
+})
+
+test('unlinks only the workspace the person saw', async () => {
+  const link = { id: 'w2', hostId: 'local' }
+  const host = mockHost({ ...signedIn(), storage: { [`workspace.${ids.card}`]: link } })
+  const worker = await mountWorker(main, { host })
+  await assert.rejects(worker.request('card.unlink', { cardId: ids.card, workspaceId: 'w1' }), /another workspace/)
+  assert.deepEqual(host.data().storage[`workspace.${ids.card}`], link)
+  await worker.request('card.unlink', { cardId: ids.card, workspaceId: 'w2' })
+  assert.deepEqual(host.data().storage, {})
   await worker.deactivate()
 })
 
@@ -467,7 +604,7 @@ test('does not unlink a card while its agent is being started', async () => {
   const worker = await mountWorker(main, { host: startHost() })
   const { prompt } = await worker.request('card.get', { cardId: ids.card })
   const started = worker.request('card.start', { ...startInput, prompt })
-  await assert.rejects(worker.request('card.unlink', { cardId: ids.card }), /being started/)
+  await assert.rejects(worker.request('card.unlink', { cardId: ids.card, workspaceId: 'w1' }), /being started/)
   await started
   assert.equal((await worker.request('card.get', { cardId: ids.card })).workspaceId, 'w1')
   await worker.deactivate()
@@ -492,6 +629,47 @@ test('falls back to a terminal only when no chat was begun', async () => {
       await assert.rejects(started, /No\./)
     }
     assert.equal(host.callsOf('workspace.create').length, creates)
+    await worker.deactivate()
+  }
+})
+
+test('takes only an answer that names the launch for a started chat, and never starts another', async () => {
+  fakeTrello({ [`GET /cards/${ids.card}`]: { body: rawCard } })
+  const ok = (result: unknown) => JSON.stringify({ ok: true, result })
+  const identity = { worktree: { identity: { key: 'n1' } } }
+  for (const [linked, out] of [
+    [false, ok(false)],
+    [false, ok(identity)],
+    [false, ok({ ...identity, launch: { outcome: { kind: 'window' } } })],
+    [true, ok(false)],
+    [true, JSON.stringify({ ok: true })],
+    [true, ok({ outcome: {} })]
+  ] as const) {
+    const calls: string[] = []
+    runWith((args) => {
+      calls.push(`${args[0]} ${args[1]}`)
+      // Orca changed as a whole, so what looks for the chat gets no use of its answer either.
+      return args[1] === 'list' ? ok({ agents: {} }) : out
+    })
+    const made = { id: 'w9', kind: 'worktree', name: 'trello-12-fix-login-redirect', path: '/x', branch: 'x', hostId: 'local', projectId: 'p1' }
+    const host = startHost()
+    let there = linked
+    host.respond('workspace.list', () => ({ workspaces: there ? [made] : [], truncated: false }))
+    const storage = new Map<string, unknown>(
+      linked ? [[`workspace.${ids.card}`, { id: 'w9', hostId: 'local' }], [`pending.${ids.card}`, true]] : []
+    )
+    const results = kept('storage', storage, (what) => {
+      there ||= what === `set pending.${ids.card}`
+    })
+    Object.entries(results).forEach(([method, answer]) => host.respond(method, answer))
+    const worker = await mountWorker(main, { host })
+    const { prompt } = await worker.request('card.get', { cardId: ids.card })
+    const input = { ...startInput, prompt, surface: 'chat' as const }
+    await assert.rejects(worker.request('card.start', input), /does not know/)
+    const now = await worker.request('card.get', { cardId: ids.card })
+    assert.equal(now.agentPending, false, `${linked} ${out}`)
+    assert.equal(calls.filter((call) => call === 'worktree create' || call === 'agent launch').length, 1)
+    assert.equal(host.callsOf('workspace.create').length + host.callsOf('agent.launch').length, 0)
     await worker.deactivate()
   }
 })
@@ -765,7 +943,7 @@ test('only reports a token as revoked when Trello says so', async () => {
   for (const [body, revoked] of [['invalid token', true], ['invalid key', false]] as const) {
     fakeTrello({ [`DELETE /tokens/${token}`]: { status: 401, body } })
     const worker = await mountWorker(main, { host: mockHost(signedIn()) })
-    assert.deepEqual(await worker.request('session.disconnect'), { revoked, madeAt: null })
+    assert.deepEqual(await worker.request('session.disconnect'), { revoked, connectedAt: null })
     await worker.deactivate()
   }
 })

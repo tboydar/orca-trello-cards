@@ -11,7 +11,7 @@ const base = {
   'agents.installed': { agents, untried: null }
 }
 
-const moved = { cardId: ids.card, from: { listId: ids.todo, pos: 16384 }, to: ids.doing }
+const moved = { cardId: ids.card, from: { listId: ids.todo, pos: 16384 }, to: { listId: ids.doing, pos: 65536 } }
 
 test('connects with a pasted token and shows the board', async () => {
   const host = mockHost({
@@ -112,7 +112,8 @@ test('reports the work with the link Orca knows, moves the card, and can undo th
     requests: {
       ...base,
       'card.get': () => ({ ...detail, workspaceId: 'w1', review, ...(sent.length ? { listId: ids.doing } : {}) }),
-      'card.report': (input) => (sent.push(input), { move: moved })
+      'card.report': (input) => (sent.push(input), { move: moved, notMoved: null }),
+      'card.moveBack': (input) => (sent.push(input), { ok: true as const })
     }
   })
   const shown = await mount(panel, { host })
@@ -122,11 +123,88 @@ test('reports the work with the link Orca knows, moves the card, and can undo th
   await shown.select({ label: 'Then move the card to' }, ids.doing)
   assert.deepEqual(sent, [])
   await shown.press({ type: 'Button', text: 'Add comment' })
-  assert.deepEqual(sent, [{ cardId: ids.card, link: review, listId: ids.doing }])
+  assert.deepEqual(sent, [{ cardId: ids.card, workspaceId: 'w1', link: review, listId: ids.doing }])
   assert.ok(shown.find({ type: 'Callout', text: 'Comment added.' }))
   assert.equal(shown.find({ label: 'List' })?.props.value, ids.doing)
-  assert.ok(shown.find({ type: 'Button', text: 'Undo move' }))
+  await shown.press({ type: 'Button', text: 'Undo move' })
+  assert.deepEqual(sent.at(-1), moved)
+  assert.equal(shown.find({ label: 'List' })?.props.value, ids.todo)
   assert.deepEqual(shown.errors, [])
+  await shown.unmount()
+})
+
+test('a report whose move failed says so, and does not offer the same move again', async () => {
+  const host = mockHost({
+    requests: {
+      ...base,
+      'card.get': { ...detail, workspaceId: 'w1' },
+      'card.report': {
+        move: null,
+        notMoved: 'Trello answered with an error.\nHTTP 500'
+      }
+    }
+  })
+  const shown = await mount(panel, { host })
+  await shown.press({ type: 'ListItem', label: 'Fix login redirect' })
+  await shown.toggle({ type: 'Collapsible', label: 'Report the work to Trello' })
+  await shown.select({ label: 'Then move the card to' }, ids.doing)
+  await shown.press({ type: 'Button', text: 'Add comment' })
+  const said = shown.find({ type: 'Callout', text: /comment was added, but the card may not have moved[^]*HTTP 500/ })
+  assert.equal(said?.props.tone, 'warning')
+  assert.equal(shown.find({ label: 'Then move the card to' })?.props.value, 'stay')
+  assert.equal(shown.find({ type: 'Button', text: 'Undo move' }), null)
+  await shown.unmount()
+})
+
+test('a report never carries the link of another workspace or card', async () => {
+  const review = 'https://github.com/a/b/pull/7'
+  let linked: string | null = 'w1'
+  let late = () => {}
+  let slow = false
+  const host = mockHost({
+    requests: {
+      ...base,
+      'projects.list': () => {
+        if (slow) throw hostError('unavailable', 'No.')
+        return base['projects.list']
+      },
+      'card.get': ({ cardId }) => {
+        const mine = cardId === ids.card
+        const answer = { ...detail, id: cardId, workspaceId: mine ? linked : 'w5', review: linked === 'w1' && mine ? review : null }
+        return slow && mine ? new Promise((done) => (late = () => done(answer))) : answer
+      },
+      'card.unlink': { ok: true },
+      'card.start': () => ((linked = 'w2'), { workspaceId: 'w2', existing: false, surface: 'chat', promptSent: true, commented: null })
+    }
+  })
+  const shown = await mount(panel, { host })
+  const link = async () => {
+    if (!shown.find({ label: 'Pull request link' })) {
+      await shown.toggle({ type: 'Collapsible', label: 'Report the work to Trello' })
+    }
+    return shown.valueOf({ label: 'Pull request link' })
+  }
+  await shown.press({ type: 'ListItem', label: 'Fix login redirect' })
+  assert.equal(await link(), review)
+  await shown.press({ type: 'Button', text: 'Unlink workspace' })
+  await shown.press({ type: 'Button', text: 'Start agent' })
+  assert.equal(await link(), '')
+
+  // What was typed outlives a refresh, but not the workspace it was about.
+  await shown.type({ label: 'Pull request link' }, 'https://example.com/2')
+  await shown.press({ type: 'IconButton', label: 'Refresh' })
+  assert.equal(await link(), 'https://example.com/2')
+  linked = 'w1'
+  await shown.press({ type: 'IconButton', label: 'Refresh' })
+  assert.equal(await link(), review)
+
+  // One half of a refresh fails while the card is still on its way: the panel waits for both.
+  slow = true
+  const refreshing = shown.press({ type: 'IconButton', label: 'Refresh' })
+  await new Promise((done) => setTimeout(done, 20))
+  assert.equal(shown.find({ type: 'Button', text: 'Add comment' })?.props.disabled, true)
+  late()
+  await refreshing
   await shown.unmount()
 })
 
@@ -409,7 +487,7 @@ test('a refusal from Orca itself does not sign out of Trello', async () => {
 })
 
 test('disconnecting asks first, and warns when Trello could not be told', async () => {
-  const host = mockHost({ requests: { ...base, 'session.disconnect': { revoked: false, madeAt: Date.parse('2026-12-01T04:00:00Z') } } })
+  const host = mockHost({ requests: { ...base, 'session.disconnect': { revoked: false, connectedAt: Date.parse('2026-12-01T04:00:00Z') } } })
   const shown = await mount(panel, { host })
   await shown.press({ type: 'IconButton', label: 'Disconnect Sam Lee' })
   await shown.press({ type: 'Button', text: 'Cancel' })
@@ -433,7 +511,7 @@ test('reminds only in the last week of a connection', async () => {
       requests: { ...base, 'session.get': { ...base['session.get'], endsAt } }
     })
     const shown = await mount(panel, { host })
-    assert.equal(shown.find({ type: 'Callout', text: /connection ends on/ }) !== null, reminds, String(endsAt))
+    assert.equal(shown.find({ type: 'Callout', text: /connection ends by/ }) !== null, reminds, String(endsAt))
     await shown.unmount()
   }
 })

@@ -31,7 +31,7 @@ connect again.
 It is stored encrypted through your system's key store and sent only to `api.trello.com`. **Disconnect** deletes
 it from this computer and asks Trello to revoke it. You can also revoke it yourself at any time: it is listed
 as **Card Panel for Orca** among the applications in your Trello account settings. If Trello cannot confirm,
-the panel asks you to do that, and says when the token was made if it knows.
+the panel asks you to do that, and says when you connected.
 
 **Connected with 0.1.0?** That token never ends. Disconnect and connect again to replace it.
 

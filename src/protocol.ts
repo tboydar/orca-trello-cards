@@ -40,26 +40,27 @@ export type CardDetail = Card & {
 }
 /** `preferred` marks the default agent chosen in Orca's settings. */
 export type AgentChoice = { id: string; name: string; preferred: boolean }
-/** A move that can be taken back: where the card was, and the list it went to. */
-export type Move = { cardId: string; from: { listId: string; pos: number }; to: string }
+export type Place = { listId: string; pos: number }
+/** A move that can be taken back: where the card was, and where it went. */
+export type Move = { cardId: string; from: Place; to: Place }
 export type Project = { id: string; hostId: string | null; name: string }
 
 declare module 'orca' {
   interface PluginRequests {
-    /** `endsAt` is null for a token that never ends, or when Trello did not say. */
+    /** `endsAt` is the latest day the token can end; null for one from 0.1.0, which never ends. */
     'session.get': {
       output: { connected: boolean; name: string | null; canStoreToken: boolean; endsAt: number | null }
     }
     'session.connect': { input: { token: string }; output: { name: string; endsAt: number | null } }
     /** `revoked` is false when Trello could not be told; the local token is gone either way.
-     *  `madeAt` then helps to find it among the account's applications. */
-    'session.disconnect': { output: { revoked: boolean; madeAt: number | null } }
+     *  `connectedAt` then helps to find it among the account's applications. */
+    'session.disconnect': { output: { revoked: boolean; connectedAt: number | null } }
     'boards.list': { output: Board[] }
     'board.get': { input: { boardId: string }; output: BoardView }
     'card.get': { input: { cardId: string }; output: CardDetail }
     /** To the bottom of the list. */
     'card.move': { input: { cardId: string; listId: string }; output: Move }
-    /** Puts the card back; `conflict` when it is no longer in the list it was moved to. */
+    /** Puts the card back; `conflict` when it is no longer where the move put it. */
     'card.moveBack': { input: Move; output: { ok: true } }
     'card.create': {
       input: { listId: string; name: string; description: string }
@@ -86,11 +87,12 @@ declare module 'orca' {
     }
     /** Comments that the work is ready, with the branch and `link`, then moves the card to `listId`. */
     'card.report': {
-      input: { cardId: string; link: string; listId: string | null }
-      output: { move: Move | null }
+      input: { cardId: string; workspaceId: string | null; link: string; listId: string | null }
+      /** `notMoved` says why the card may not have moved. The comment is on it all the same. */
+      output: { move: Move | null; notMoved: string | null }
     }
-    /** Forgets the card's workspace; the workspace itself stays. */
-    'card.unlink': { input: { cardId: string }; output: { ok: true } }
+    /** Forgets the card's workspace; the workspace itself stays. `conflict` when it has another by now. */
+    'card.unlink': { input: { cardId: string; workspaceId: string }; output: { ok: true } }
     'workspace.open': { input: { workspaceId: string }; output: { ok: true } }
   }
 }
