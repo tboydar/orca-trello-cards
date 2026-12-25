@@ -3,6 +3,8 @@ declare const process: {
   readonly platform: string
   /** Set by Electron: the running app's own files. */
   readonly resourcesPath?: string
+  /** Orca names the same folder here for a worker it runs without Electron, as 1.4.320 does. */
+  readonly env: { readonly ORCA_APP_RESOURCES_PATH?: string }
 }
 
 declare module 'node:child_process' {
