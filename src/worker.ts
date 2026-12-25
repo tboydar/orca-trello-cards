@@ -32,7 +32,30 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   async function readSession(): Promise<Session | null> {
     const saved = await orca.secrets.get(SESSION)
-    return saved ? (JSON.parse(saved) as Session) : null
+    if (!saved) {
+      return null
+    }
+    try {
+      const parsed = JSON.parse(saved) as Partial<Session> | null
+      const member = parsed?.member
+      if (
+        typeof parsed?.token !== 'string' ||
+        !parsed.token ||
+        typeof member?.id !== 'string' ||
+        !member.id ||
+        typeof member.name !== 'string'
+      ) {
+        throw new Error('not a session')
+      }
+      return { token: parsed.token, member: { id: member.id, name: member.name } }
+    } catch {
+      // A damaged record must not wedge the panel: forget it and let the person connect again.
+      // Only the same record goes, in case another panel connected meanwhile.
+      if ((await orca.secrets.get(SESSION).catch(() => null)) === saved) {
+        await orca.secrets.delete(SESSION).catch(() => undefined)
+      }
+      return null
+    }
   }
 
   async function session(): Promise<Session> {

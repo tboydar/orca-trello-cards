@@ -11,8 +11,6 @@ export const boards = atom<Board[]>([])
 export const boardId = atom('boardId', '', { persist: 'plugin' })
 export const board = atom<BoardView | null>(null)
 export const card = atom<CardDetail | null>(null)
-/** Set when the card's workspace could not be opened, which may mean it is gone. */
-export const openFailed = atom(false)
 /** The part of the open card that shows. */
 export const cardTab = atom('description')
 export const projects = atom<Project[]>([])
@@ -42,7 +40,7 @@ export const visibleCards = derived(() => {
   return (read(board)?.cards ?? []).filter(
     (item) =>
       (!read(onlyMine) || item.mine) &&
-      (!words || `#${item.number} ${item.name} ${item.labels}`.toLowerCase().includes(words))
+      (!words || `#${item.number} ${item.name} ${item.labels.join(' ')}`.toLowerCase().includes(words))
   )
 })
 
@@ -192,7 +190,6 @@ export const openCard = (id: string) =>
       fetchProjects()
     ])
     set(cardTab, 'description')
-    set(openFailed, false)
     set(card, detail)
   })
 
@@ -284,11 +281,7 @@ export const openWorkspace = () =>
   run('Opening workspace', async () => {
     const workspaceId = read(card)?.workspaceId
     if (workspaceId) {
-      await plugin.request('workspace.open', { workspaceId }).catch((failure) => {
-        set(openFailed, true)
-        throw failure
-      })
-      set(openFailed, false)
+      await plugin.request('workspace.open', { workspaceId })
     }
   })
 
@@ -298,6 +291,5 @@ export const unlinkWorkspace = () =>
     if (id) {
       await plugin.request('card.unlink', { cardId: id })
       changeCard(id, (now) => ({ ...now, workspaceId: null, agentPending: false }))
-      set(openFailed, false)
     }
   })

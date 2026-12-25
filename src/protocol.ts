@@ -7,7 +7,7 @@ export type Card = {
   listId: string
   due: string | null
   dueComplete: boolean
-  labels: string
+  labels: string[]
   mine: boolean
 }
 export type BoardList = { id: string; name: string }
@@ -27,7 +27,7 @@ export type CardDetail = Card & {
   comments: { author: string; at: number; text: string }[]
   /** True when Trello has older comments than these. */
   moreComments: boolean
-  /** True when some checklist items or attachments were left out for size. */
+  /** True when the description, members, labels, checklist items or attachments were cut for size. */
   truncated: boolean
   /** True when the workspace exists but its agent has not started. */
   agentPending: boolean
