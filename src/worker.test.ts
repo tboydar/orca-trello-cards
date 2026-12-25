@@ -33,14 +33,25 @@ const rawCard = {
 }
 
 test('connect checks the token, stores it as a secret and keeps it out of the URL', async () => {
-  const seen = fakeTrello({ 'GET /members/me': { body: { id: ids.me, fullName: 'Sam Lee' } } })
+  const madeAt = '2026-12-01T04:00:00.000Z'
+  const endsAt = '2026-12-31T04:00:00.000Z'
+  const seen = fakeTrello({
+    'GET /members/me': { body: { id: ids.me, fullName: 'Sam Lee' } },
+    [`GET /tokens/${token}`]: { body: { dateCreated: madeAt, dateExpires: endsAt } }
+  })
   const host = mockHost()
   const worker = await mountWorker(main, { host })
-  assert.deepEqual(await worker.request('session.connect', { token: ` ${token}\n` }), { name: 'Sam Lee' })
+  assert.deepEqual(await worker.request('session.connect', { token: ` ${token}\n` }), {
+    name: 'Sam Lee',
+    endsAt: Date.parse(endsAt)
+  })
   assert.deepEqual(JSON.parse(String(host.data().secrets['trello.session'])), {
     token,
-    member: { id: ids.me, name: 'Sam Lee' }
+    member: { id: ids.me, name: 'Sam Lee' },
+    madeAt: Date.parse(madeAt),
+    endsAt: Date.parse(endsAt)
   })
+  assert.equal((await worker.request('session.get')).endsAt, Date.parse(endsAt))
   assert.ok(!JSON.stringify(host.data().storage).includes(token))
   assert.ok(!seen[0]!.url.includes(token))
   assert.equal(
@@ -48,6 +59,20 @@ test('connect checks the token, stores it as a secret and keeps it out of the UR
     `OAuth oauth_consumer_key="${API_KEY}", oauth_token="${token}"`
   )
   await worker.deactivate()
+})
+
+test('connects with a token that never ends, or whose dates Trello does not give', async () => {
+  const me = { 'GET /members/me': { body: { id: ids.me, fullName: 'Sam Lee' } } }
+  for (const answers of [
+    { ...me, [`GET /tokens/${token}`]: { body: { dateCreated: 'x', dateExpires: null } } },
+    { ...me, [`GET /tokens/${token}`]: { status: 500, body: '' } }
+  ]) {
+    fakeTrello(answers)
+    const worker = await mountWorker(main, { host: mockHost() })
+    assert.deepEqual(await worker.request('session.connect', { token }), { name: 'Sam Lee', endsAt: null })
+    assert.equal((await worker.request('session.get')).connected, true)
+    await worker.deactivate()
+  }
 })
 
 test('a refused token is not stored', async () => {
@@ -66,7 +91,7 @@ test('disconnect removes the token even when Trello is unreachable', async () =>
   }
   const host = mockHost(signedIn())
   const worker = await mountWorker(main, { host })
-  assert.deepEqual(await worker.request('session.disconnect'), { revoked: false })
+  assert.deepEqual(await worker.request('session.disconnect'), { revoked: false, madeAt: null })
   assert.deepEqual(host.data().secrets, {})
   await worker.deactivate()
 })
@@ -560,7 +585,7 @@ test('only reports a token as revoked when Trello says so', async () => {
   for (const [body, revoked] of [['invalid token', true], ['invalid key', false]] as const) {
     fakeTrello({ [`DELETE /tokens/${token}`]: { status: 401, body } })
     const worker = await mountWorker(main, { host: mockHost(signedIn()) })
-    assert.deepEqual(await worker.request('session.disconnect'), { revoked })
+    assert.deepEqual(await worker.request('session.disconnect'), { revoked, madeAt: null })
     await worker.deactivate()
   }
 })

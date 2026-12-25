@@ -1,9 +1,14 @@
 import { atom, derived, plugin, read, set, shell, update } from 'orca'
-import { t } from './i18n'
+import { dateText, t } from './i18n'
 import type { Board, BoardView, CardDetail, Project } from './protocol'
 import { API_KEY } from './trello'
 
-type Session = { connected: boolean; name: string | null; canStoreToken: boolean }
+type Session = {
+  connected: boolean
+  name: string | null
+  canStoreToken: boolean
+  endsAt: number | null
+}
 
 export const session = atom<Session | null>(null)
 export const tokenDraft = atom('')
@@ -30,8 +35,11 @@ export const error = atom<string | null>(null)
 export const notice = atom<{ text: string; tone: 'success' | 'warning' } | null>(null)
 /** True while the panel asks whether to disconnect. */
 export const leaving = atom(false)
-const tell = (text: string, tone: 'success' | 'warning' = 'success') =>
-  set(notice, { text: t(text), tone })
+const tell = (
+  text: string,
+  tone: 'success' | 'warning' = 'success',
+  values?: Record<string, string | number>
+) => set(notice, { text: t(text, values), tone })
 
 export const keyOf = (project: Project) => `${project.hostId ?? ''}|${project.id}`
 
@@ -46,7 +54,7 @@ export const visibleCards = derived(() => {
 
 /** Nothing of one account may still show when another connects. */
 function forgetAccount(): void {
-  update(session, (now) => (now ? { ...now, connected: false, name: null } : now))
+  update(session, (now) => (now ? { ...now, connected: false, name: null, endsAt: null } : now))
   set(boards, [])
   set(board, null)
   set(card, null)
@@ -110,36 +118,41 @@ export const start = () =>
     }
   })
 
+/** Reading boards needs `read`; moving and adding cards needs `write`. Thirty days is the longest
+ *  Trello offers short of `never`, so a leaked token stops working by itself. */
 export const authorize = () =>
   shell.openExternal(
     `https://trello.com/1/authorize?${new URLSearchParams({
       key: API_KEY,
       name: 'Card Panel for Orca',
       scope: 'read,write',
-      expiration: 'never',
+      expiration: '30days',
       response_type: 'token'
     })}`
   )
 
 export const connect = () =>
   run('Connecting', async () => {
-    const { name } = await plugin.request('session.connect', { token: read(tokenDraft) })
+    const { name, endsAt } = await plugin.request('session.connect', { token: read(tokenDraft) })
     set(tokenDraft, '')
-    set(session, { connected: true, name, canStoreToken: true })
+    set(session, { connected: true, name, canStoreToken: true, endsAt })
     await fetchBoards()
   })
 
 export const disconnect = () =>
   run('Disconnecting', async () => {
     set(leaving, false)
-    const { revoked } = await plugin.request('session.disconnect')
+    const { revoked, madeAt } = await plugin.request('session.disconnect')
     forgetAccount()
     if (revoked) {
       tell('Disconnected from Trello.')
     } else {
       tell(
-        'Token removed from this computer, but Trello could not be told. Revoke it in your Trello account settings.',
-        'warning'
+        madeAt
+          ? 'Token removed from this computer, but Trello could not be told. In your Trello account settings, revoke “Card Panel for Orca”, allowed on {date}.'
+          : 'Token removed from this computer, but Trello could not be told. In your Trello account settings, revoke “Card Panel for Orca”.',
+        'warning',
+        { date: madeAt ? dateText(madeAt) : '' }
       )
     }
   })

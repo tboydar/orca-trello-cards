@@ -30,6 +30,8 @@ export function fail(code: string, message: string, retryAfterMs?: number): Erro
 const cut = (text: string, length: number) =>
   text.length > length ? `${text.slice(0, length)}…` : text
 
+const time = (text: string | null | undefined): number | null => Date.parse(text ?? '') || null
+
 /** The leading items that fit in `bytes` of JSON. */
 function fit<T>(items: T[], bytes: number): T[] {
   const encoder = new TextEncoder()
@@ -69,7 +71,8 @@ async function call<T>(token: string, method: string, path: string, body?: objec
   try {
     response = await deps.fetch(`${BASE}${path}`, {
       method,
-      // In a header, not the query string, so the token stays out of URLs. Only `revoke` cannot avoid it.
+      // In a header, not the query string, so the token stays out of URLs. Only `dates` and `revoke`,
+      // which are about the token itself, cannot avoid it.
       headers: {
         Accept: 'application/json',
         Authorization: `OAuth oauth_consumer_key="${API_KEY}", oauth_token="${token}"`,
@@ -154,6 +157,17 @@ export type CardText = Omit<CardDetail, 'workspaceId' | 'agentPending' | 'prompt
 export const trello = {
   me: (token: string) =>
     call<{ id: string; fullName: string }>(token, 'GET', '/members/me?fields=fullName'),
+  /** When the token was made and when it ends. Null when it never ends, or Trello does not say. */
+  dates: (token: string) =>
+    call<{ dateCreated?: string; dateExpires?: string | null }>(
+      token,
+      'GET',
+      `/tokens/${token}?fields=dateCreated,dateExpires`
+    ).then(
+      (raw) => ({ madeAt: time(raw.dateCreated), endsAt: time(raw.dateExpires) }),
+      // Only a reminder depends on this, so it does not stand in the way of connecting.
+      () => ({ madeAt: null, endsAt: null })
+    ),
   /** Whether Trello confirmed the token no longer works. */
   revoke: (token: string) =>
     call<unknown>(token, 'DELETE', `/tokens/${token}`).then(

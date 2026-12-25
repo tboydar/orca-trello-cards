@@ -3,7 +3,7 @@ import { boards, detail, ids, projects, token, view } from './fixtures'
 import * as panel from './panel'
 
 const base = {
-  'session.get': { connected: true, name: 'Sam Lee', canStoreToken: true },
+  'session.get': { connected: true, name: 'Sam Lee', canStoreToken: true, endsAt: null },
   'boards.list': boards,
   'board.get': view,
   'card.get': detail,
@@ -15,14 +15,16 @@ test('connects with a pasted token and shows the board', async () => {
     results: { 'shell.openExternal': { opened: true } },
     requests: {
       ...base,
-      'session.get': { connected: false, name: null, canStoreToken: true },
-      'session.connect': { name: 'Sam Lee' }
+      'session.get': { connected: false, name: null, canStoreToken: true, endsAt: null },
+      'session.connect': { name: 'Sam Lee', endsAt: null }
     }
   })
   const shown = await mount(panel, { host })
   await shown.press({ type: 'Button', text: 'Open Trello' })
   const { url } = host.callsOf('shell.openExternal')[0] as { url: string }
   assert.match(url, /^https:\/\/trello\.com\/1\/authorize\?key=[0-9a-f]{32}&/)
+  assert.equal(new URL(url).searchParams.get('expiration'), '30days')
+  assert.equal(new URL(url).searchParams.get('scope'), 'read,write')
   await shown.type({ label: 'Trello token' }, token)
   await shown.press({ type: 'Button', text: 'Connect' })
   assert.ok(shown.find({ type: 'ListItem', label: 'Fix login redirect' }))
@@ -111,7 +113,7 @@ test('a rejected token returns to the connect screen', async () => {
   const host = mockHost({
     requests: {
       ...base,
-      'session.get': () => ({ connected, name: 'Sam Lee', canStoreToken: true }),
+      'session.get': () => ({ connected, name: 'Sam Lee', canStoreToken: true, endsAt: null }),
       'boards.list': () => {
         connected = false
         throw hostError('consent_required', 'Trello no longer accepts this connection. Connect again.')
@@ -129,12 +131,12 @@ test('a lost connection leaves nothing of the old account', async () => {
   const host = mockHost({
     requests: {
       ...base,
-      'session.get': () => ({ connected: !gone, name: 'Sam Lee', canStoreToken: true }),
+      'session.get': () => ({ connected: !gone, name: 'Sam Lee', canStoreToken: true, endsAt: null }),
       'boards.list': () => {
         if (gone) throw hostError('consent_required', 'Trello no longer accepts this connection. Connect again.')
         return boards
       },
-      'session.connect': { name: 'Someone else' }
+      'session.connect': { name: 'Someone else', endsAt: null }
     }
   })
   const shown = await mount(panel, { host })
@@ -245,7 +247,7 @@ test('a refusal from Orca itself does not sign out of Trello', async () => {
 })
 
 test('disconnecting asks first, and warns when Trello could not be told', async () => {
-  const host = mockHost({ requests: { ...base, 'session.disconnect': { revoked: false } } })
+  const host = mockHost({ requests: { ...base, 'session.disconnect': { revoked: false, madeAt: Date.parse('2026-12-01T04:00:00Z') } } })
   const shown = await mount(panel, { host })
   await shown.press({ type: 'IconButton', label: 'Disconnect Sam Lee' })
   await shown.press({ type: 'Button', text: 'Cancel' })
@@ -254,7 +256,24 @@ test('disconnecting asks first, and warns when Trello could not be told', async 
   await shown.press({ type: 'IconButton', label: 'Disconnect Sam Lee' })
   await shown.press({ type: 'Button', text: 'Disconnect' })
   assert.equal(shown.find({ type: 'Callout' })?.props.tone, 'warning')
+  assert.ok(shown.find({ text: /Card Panel for Orca.*2026/ }))
   await shown.unmount()
+})
+
+test('reminds only in the last week of a connection', async () => {
+  const day = 24 * 60 * 60 * 1000
+  for (const [endsAt, reminds] of [
+    [null, false],
+    [Date.now() + 8 * day, false],
+    [Date.now() + 6 * day, true]
+  ] as const) {
+    const host = mockHost({
+      requests: { ...base, 'session.get': { ...base['session.get'], endsAt } }
+    })
+    const shown = await mount(panel, { host })
+    assert.equal(shown.find({ type: 'Callout', text: /connection ends on/ }) !== null, reminds, String(endsAt))
+    await shown.unmount()
+  }
 })
 
 test('a workspace can be unlinked even while it opens fine, to start over', async () => {

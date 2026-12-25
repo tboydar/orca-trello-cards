@@ -4,10 +4,12 @@ import {
 } from 'orca'
 import { BoardScreen } from './board-screen'
 import { CardScreen } from './card-screen'
-import { t } from './i18n'
+import { dateText, t } from './i18n'
 import {
   authorize, busy, card, connect, disconnect, error, leaving, notice, refresh, session, start, tokenDraft
 } from './state'
+
+const REMIND_MS = 7 * 24 * 60 * 60 * 1000
 
 export function setup(): void {
   void start()
@@ -44,7 +46,7 @@ function ConnectScreen({ canStoreToken }: { canStoreToken: boolean }) {
       </Button>
       <Text muted size="xs">
         {t(
-          'Trello calls this app “Card Panel for Orca”. The token can read and change your boards and does not expire; Disconnect revokes it. It is stored encrypted on this computer and sent only to Trello. Unofficial plugin, not affiliated with Trello or Atlassian.'
+          'Trello calls this app “Card Panel for Orca”. The token can read and change your boards and ends after 30 days; Disconnect revokes it sooner. It is stored encrypted on this computer and sent only to Trello. Unofficial plugin, not affiliated with Trello or Atlassian.'
         )}
       </Text>
     </Box>
@@ -88,6 +90,13 @@ export default function Panel() {
       </Row>
       {failure ? <Callout tone="danger">{failure}</Callout> : null}
       {message ? <Callout tone={message.tone}>{message.text}</Callout> : null}
+      {now?.connected && now.endsAt !== null && now.endsAt - Date.now() < REMIND_MS ? (
+        <Callout tone="warning">
+          {t('Your Trello connection ends on {date}. To renew it, disconnect, then connect again.', {
+            date: dateText(now.endsAt)
+          })}
+        </Callout>
+      ) : null}
       {now?.connected && read(leaving) ? (
         <Box background="card" border radius="md" padding="md" gap="sm">
           <Text size="sm">

@@ -40,10 +40,14 @@ export type Project = { id: string; hostId: string | null; name: string }
 
 declare module 'orca' {
   interface PluginRequests {
-    'session.get': { output: { connected: boolean; name: string | null; canStoreToken: boolean } }
-    'session.connect': { input: { token: string }; output: { name: string } }
-    /** `revoked` is false when Trello could not be told; the local token is gone either way. */
-    'session.disconnect': { output: { revoked: boolean } }
+    /** `endsAt` is null for a token that never ends, or when Trello did not say. */
+    'session.get': {
+      output: { connected: boolean; name: string | null; canStoreToken: boolean; endsAt: number | null }
+    }
+    'session.connect': { input: { token: string }; output: { name: string; endsAt: number | null } }
+    /** `revoked` is false when Trello could not be told; the local token is gone either way.
+     *  `madeAt` then helps to find it among the account's applications. */
+    'session.disconnect': { output: { revoked: boolean; madeAt: number | null } }
     'boards.list': { output: Board[] }
     'board.get': { input: { boardId: string }; output: BoardView }
     'card.get': { input: { cardId: string }; output: CardDetail }

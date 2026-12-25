@@ -15,7 +15,14 @@ const pendingKey = (cardId: string) => `pending.${cardId}`
 /** The workspace started from a card, and the host it is on. */
 type Link = { id: string; hostId: string }
 
-type Session = { token: string; member: { id: string; name: string } }
+type Session = {
+  token: string
+  member: { id: string; name: string }
+  /** When the token was made and ends. Null when unknown, as for tokens saved before this was kept. */
+  madeAt: number | null
+  endsAt: number | null
+}
+const timeOrNull = (value: unknown) => (typeof value === 'number' ? value : null)
 
 export default function activate(orca: OrcaWorkerApi): void {
   /** Cards being started, and the names of the workspaces being made for them. */
@@ -47,7 +54,12 @@ export default function activate(orca: OrcaWorkerApi): void {
       ) {
         throw new Error('not a session')
       }
-      return { token: parsed.token, member: { id: member.id, name: member.name } }
+      return {
+        token: parsed.token,
+        member: { id: member.id, name: member.name },
+        madeAt: timeOrNull(parsed.madeAt),
+        endsAt: timeOrNull(parsed.endsAt)
+      }
     } catch {
       // A damaged record must not wedge the panel: forget it and let the person connect again.
       // Only the same record goes, in case another panel connected meanwhile.
@@ -107,7 +119,8 @@ export default function activate(orca: OrcaWorkerApi): void {
     return {
       connected: now !== null,
       name: now?.member.name ?? null,
-      canStoreToken: protection.status === 'os-keyring'
+      canStoreToken: protection.status === 'os-keyring',
+      endsAt: now?.endsAt ?? null
     }
   })
 
@@ -116,8 +129,12 @@ export default function activate(orca: OrcaWorkerApi): void {
       const token = requireToken(input?.token)
       const me = await trello.me(token)
       const member = { id: me.id, name: me.fullName }
-      await orca.secrets.set(SESSION, JSON.stringify({ token, member }))
-      return { name: member.name }
+      const { madeAt, endsAt } = await trello.dates(token)
+      await orca.secrets.set(
+        SESSION,
+        JSON.stringify({ token, member, madeAt, endsAt } satisfies Session)
+      )
+      return { name: member.name, endsAt }
     })
   )
 
@@ -125,7 +142,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     inTurn(async () => {
       const now = await readSession()
       await orca.secrets.delete(SESSION)
-      return { revoked: now ? await trello.revoke(now.token) : true }
+      return { revoked: now ? await trello.revoke(now.token) : true, madeAt: now?.madeAt ?? null }
     })
   )
 

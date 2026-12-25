@@ -16,8 +16,8 @@ const zh: Record<string, string> = {
   '2. Paste the token here.': '2. 把 token 貼在這裡。',
   'Trello token': 'Trello token',
   Connect: '連接',
-  'Trello calls this app “Card Panel for Orca”. The token can read and change your boards and does not expire; Disconnect revokes it. It is stored encrypted on this computer and sent only to Trello. Unofficial plugin, not affiliated with Trello or Atlassian.':
-    'Trello 會把這個應用程式顯示為「Card Panel for Orca」。token 可以讀取和修改你的看板，而且不會過期；按「中斷連線」就會撤銷。它會加密存在這台電腦，只傳給 Trello。本外掛為非官方作品，與 Trello、Atlassian 無關。',
+  'Trello calls this app “Card Panel for Orca”. The token can read and change your boards and ends after 30 days; Disconnect revokes it sooner. It is stored encrypted on this computer and sent only to Trello. Unofficial plugin, not affiliated with Trello or Atlassian.':
+    'Trello 會把這個應用程式顯示為「Card Panel for Orca」。token 可以讀取和修改你的看板，30 天後到期；按「中斷連線」會提早撤銷。它會加密存在這台電腦，只傳給 Trello。本外掛為非官方作品，與 Trello、Atlassian 無關。',
   'No open boards': '沒有開啟中的看板',
   'Create a board in Trello, then refresh.': '請先在 Trello 建立看板，再重新整理。',
   Board: '看板',
@@ -78,8 +78,12 @@ const zh: Record<string, string> = {
   'Opening workspace': '開啟工作區中',
   'Something went wrong.': '發生錯誤。',
   'Disconnected from Trello.': '已中斷 Trello 連線。',
-  'Token removed from this computer, but Trello could not be told. Revoke it in your Trello account settings.':
-    'token 已從這台電腦刪除，但無法通知 Trello。請到 Trello 帳號設定撤銷。',
+  'Token removed from this computer, but Trello could not be told. In your Trello account settings, revoke “Card Panel for Orca”, allowed on {date}.':
+    'token 已從這台電腦刪除，但無法通知 Trello。請到 Trello 帳號設定，撤銷 {date} 授權的「Card Panel for Orca」。',
+  'Token removed from this computer, but Trello could not be told. In your Trello account settings, revoke “Card Panel for Orca”.':
+    'token 已從這台電腦刪除，但無法通知 Trello。請到 Trello 帳號設定撤銷「Card Panel for Orca」。',
+  'Your Trello connection ends on {date}. To renew it, disconnect, then connect again.':
+    'Trello 連線將在 {date} 到期。要續用請先中斷連線，再重新連接。',
   'This card already has a workspace.': '這張卡片已經有工作區了。',
   'No answer from Trello. Refresh to see if the card was added before you try again.':
     'Trello 沒有回應。請先重新整理，確認卡片有沒有新增，再決定是否重試。',
@@ -139,6 +143,9 @@ const zh: Record<string, string> = {
 
 /** Orca's language is Traditional Chinese (`zh-TW`, `zh-Hant`, `zh-HK`), not Simplified. */
 const traditional = () => /^zh-(tw|hk|mo|hant)/i.test(env.locale)
+
+export const dateText = (at: number) =>
+  new Date(at).toLocaleDateString(env.locale, { year: 'numeric', month: 'short', day: 'numeric' })
 
 export function t(text: string, values: Record<string, string | number> = {}): string {
   const found = (traditional() && zh[text]) || text

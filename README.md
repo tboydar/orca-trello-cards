@@ -20,9 +20,16 @@ The panel speaks English and Traditional Chinese.
 1. Open the panel and press **Open Trello**. Allow access and copy the token.
 2. Paste the token in the panel and press **Connect**.
 
-The token can read and change your boards and does not expire. It is stored encrypted through your
-system's key store and sent only to `api.trello.com`. **Disconnect** deletes it from this computer and asks
-Trello to revoke it; if Trello cannot confirm, the panel tells you to revoke it in your account settings.
+The token can read and change your boards (`read,write`): the panel reads boards and cards, moves cards and adds
+them. It ends after 30 days, the longest Trello offers short of never, so a leaked token stops working by
+itself. In its last week the panel reminds you to renew it: disconnect, then connect again.
+
+It is stored encrypted through your system's key store and sent only to `api.trello.com`. **Disconnect** deletes
+it from this computer and asks Trello to revoke it. You can also revoke it yourself at any time: it is listed
+as **Card Panel for Orca** among the applications in your Trello account settings. If Trello cannot confirm,
+the panel asks you to do that, and says when the token was made if it knows.
+
+**Connected with 0.1.0?** That token never ends. Disconnect and connect again to replace it.
 
 The API key in `src/trello.ts` is public by design: it identifies this app and gives no access without
 a token.
