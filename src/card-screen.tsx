@@ -86,7 +86,7 @@ function AgentFields() {
         <CodeView label={t('What the agent gets')} code={read(card)?.prompt ?? ''} wrap maxHeight="sm" />
       </Collapsible>
       <Checkbox
-        label={t('Comment on the card that an agent started')}
+        label={t('Comment on the card when the agent starts')}
         description={t('Everyone on the board sees the agent, the branch and the time.')}
         checked={read(comment)}
         disabled={working !== null}

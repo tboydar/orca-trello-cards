@@ -60,11 +60,11 @@ function UndoMove() {
   if (!move) {
     return null
   }
-  const list = read(board)?.lists.find((item) => item.id === move.to.listId)?.name ?? ''
+  const list = read(board)?.lists.find((item) => item.id === move.to.listId)?.name
   return (
     <Callout tone="success">
       <Stack gap="xs">
-        <Text size="sm">{t('Moved to the bottom of “{list}”.', { list })}</Text>
+        <Text size="sm">{list ? t('Moved to the bottom of “{list}”.', { list }) : t('Card moved.')}</Text>
         <Button size="sm" variant="outline" disabled={read(busy) !== null} onPress={undoMove}>
           {t('Undo move')}
         </Button>
