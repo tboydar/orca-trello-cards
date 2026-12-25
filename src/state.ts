@@ -128,8 +128,8 @@ async function run(label: string, action: () => Promise<void>): Promise<boolean>
     // A second line is what Orca or Trello said, in its own words.
     const [first, ...rest] = (failure.message || 'Something went wrong.').split('\n')
     set(error, [t(first!), ...rest].join('\n'))
-    if (failure.code === 'consent_required') {
-      // Orca uses this code too.
+    if (failure.code === 'consent_required' || failure.code === 'cancelled') {
+      // Orca uses these codes too.
       await checkConnection()
     }
     return false
@@ -308,9 +308,6 @@ export const chooseBoard = (id: string) =>
 
 export const openCard = (id: string) =>
   run('Loading card', async () => {
-    if (read(lastMove)?.cardId !== id) {
-      set(lastMove, null)
-    }
     let detail: CardDetail | undefined
     await together(
       plugin.request('card.get', { ...shown(), cardId: id }).then((found) => {
@@ -320,6 +317,9 @@ export const openCard = (id: string) =>
     )
     // Only once all is there, or it would offer the choices of the card before.
     if (detail && !hasLeft(detail)) {
+      if (read(lastMove)?.cardId !== id) {
+        set(lastMove, null)
+      }
       set(cardTab, 'description')
       set(comment, false)
       set(looked, null)
@@ -474,6 +474,8 @@ export const startAgent = () =>
       const missing = t('The comment may be missing. Look at the card in Trello.')
       set(notice, { text: `${read(notice)?.text ?? ''}\n${missing}`.trim(), tone: 'warning' })
       await checkConnection()
+    } else if (commented) {
+      await reloadCard().catch(checkConnection)
     }
   })
 

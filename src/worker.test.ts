@@ -144,6 +144,18 @@ test('a damaged connection still counts for the account that disconnects or repl
     await worker.deactivate()
     assert.equal(gone(), 2)
   }
+  // A token that cannot be read from it cannot be said to be revoked.
+  const unreadable = { secrets: { 'trello.session': JSON.stringify({ token: ` ${token}`, member: { id: ids.me } }) } }
+  fakeTrello({ 'GET /members/me': { body: { id: ids.other, fullName: 'Someone else' } } })
+  for (const what of ['disconnect', 'connect'] as const) {
+    const worker = await mountWorker(main, { host: mockHost(unreadable) })
+    if (what === 'connect') {
+      assert.equal((await worker.request('session.connect', { token: other })).oldLeft, true)
+    } else {
+      assert.equal((await worker.request('session.disconnect', { memberId: ids.me })).revoked, false)
+    }
+    await worker.deactivate()
+  }
 })
 
 test('disconnects only the account the person sees', async () => {
@@ -164,6 +176,7 @@ test('a damaged session record is forgotten instead of wedging the panel', async
     JSON.stringify({ token: 123, member: { id: ids.me, name: 'Sam Lee' } }),
     JSON.stringify({ token, member: { id: ids.me } }),
     JSON.stringify({ token: '', member: { id: ids.me, name: 'Sam Lee' } }),
+    JSON.stringify({ token, member: { id: 'unknown', name: 'Sam Lee' } }),
     JSON.stringify({ token: `${token}\n?`, member: { id: ids.me, name: 'Sam Lee' } })
   ]) {
     const seen = fakeTrello({ [`DELETE /tokens/${token}`]: { body: {} } })
@@ -441,7 +454,7 @@ test('an agent that fails to start is retried in the same workspace', async () =
 test('notes a start on the card when asked, without anything about this computer', async () => {
   const post = `POST /cards/${ids.card}/actions/comments`
   const card = { [`GET /cards/${ids.card}`]: { body: rawCard } }
-  for (const [answer, commented] of [[{ body: { id: 'a1' } }, true], [{ status: 500, body: '' }, false]] as const) {
+  for (const [answer, commented] of [[{ body: { id: ids.other } }, true], [{ status: 500, body: '' }, false]] as const) {
     const seen = fakeTrello({ ...card, [post]: answer })
     const host = startHost()
     const worker = await mountWorker(main, { host })
@@ -504,7 +517,7 @@ test('reports the work with its branch and link, then moves the card', async () 
   }
   const answers = {
     [`GET /cards/${ids.card}`]: { body: { ...rawCard, pos: 5 } },
-    [`POST /cards/${ids.card}/actions/comments`]: { body: { id: 'a1' } }
+    [`POST /cards/${ids.card}/actions/comments`]: { body: { id: ids.other } }
   }
   let seen = fakeTrello({ ...answers, [`PUT /cards/${ids.card}`]: { body: { idList: ids.doing, pos: 65536 } } })
   const row = { id: 'w1', kind: 'worktree', name: 'x', path: '/Users/me/x', branch: 'refs/heads/me/x', hostId: 'local' }
@@ -546,17 +559,15 @@ test('reports the work with its branch and link, then moves the card', async () 
   // Nothing is written for a link nobody should see, or about a workspace the card no longer has.
   seen = fakeTrello(answers)
   for (const bad of ['file:///etc', 'https://me:secret@example.com/pull/7', 'https://token@example.com/7',
-    'https://example.com/7?access_token=x', 'https://example.com/7?a=1&api_key=x', 'https://example.com/7#id_token=x',
-    'https://example.com/7?authorization=x', 'https://example.com/7?%74oken=x', 'https://example.com/7#a=1&to%6ben=x', 'https://example.com/7#Authorization=x', `https://example.com/7?ref=${token}`,
-    `https://example.com/7#${token}`, `https://example.com/7?${token}`,
-    'https://example.com/7#q83vEjRW+eJq/83vEjRWeJo=', 'https://example.com/7?a=q83vEjRW%2BeJq%2F83vEj']) {
+    'https://example.com/7?pass=x', 'https://example.com/7?a=1', 'https://example.com/7#id_token=x', 'https://example.com/7#x',
+    `https://example.com/7#${token}`, `https://example.com/7#note_1&token=${token}`]) {
     await assert.rejects(worker.request('card.report', { ...report, link: bad }), /web address/)
   }
   await assert.rejects(worker.request('card.report', { ...report, workspaceId: 'w0' }), /another workspace/)
   assert.deepEqual(seen, [])
   // Already in that list, as after a try whose answer was lost: the comment is added, the card stays put.
   seen = fakeTrello({ ...answers, [`GET /cards/${ids.card}`]: { body: { idBoard: ids.board, idList: ids.doing, pos: 9 } } })
-  const plain = 'https://example.com/r?id=5&author=me#issuecomment-12345678901'
+  const plain = 'https://example.com/pull/7#issuecomment-12345678901'
   assert.deepEqual(await worker.request('card.report', { ...report, link: plain }), { move: null, notMoved: null })
   assert.ok(text()!.endsWith(plain))
   assert.deepEqual(seen.map(({ init }) => init.method), ['GET', 'POST', 'GET'])
@@ -658,10 +669,12 @@ test('storage that fails neither blocks the next start nor offers a second agent
   for (const [before, fails, says, made, launched, after, times] of [
     // Nothing was made yet, and the workspace's name is free again.
     [{}, `set ${tried}`, /disk full/, 0, 0, [null, false], 1],
-    // The agent runs, so the card counts as started.
-    [{}, `set ${link}`, /could not confirm/, 1, 0, ['w1', false], 1],
+    // The agent runs, so it is tried once more, and the card counts as started.
+    [{}, `set ${link}`, null, 1, 0, ['w1', false], 1],
+    // The link can be saved only after that.
+    [{}, `set ${link}`, /could not confirm/, 1, 0, ['w1', false], 2],
     // Not even that can be saved, so nothing starts until the person has looked.
-    [{}, `set ${link}`, /before you start again/, 1, 0, [null, false], 2],
+    [{}, `set ${link}`, /before you start again/, 1, 0, [null, false], 3],
     // Refused before the launch, so trying again is safe.
     [{ [link]: ready, [pending]: true }, `delete ${pending}`, /disk full/, 0, 0, ['w', true], 3]
   ] as const) {
@@ -681,10 +694,11 @@ test('storage that fails neither blocks the next start nor offers a second agent
     const worker = await mountWorker(main, { host })
     const { prompt } = await worker.request('card.get', { ...me, cardId: ids.card })
     const input = { ...startInput, workspaceId: after[0] === 'w' ? 'w' : null, prompt }
-    // The link is written twice within one start.
+    // The link is written up to three times within one start.
     const tries = fails === `set ${link}` ? 1 : times
     for (let n = 0; n < tries; n += 1) {
-      await assert.rejects(worker.request('card.start', input), says)
+      const started = worker.request('card.start', input)
+      await (says ? assert.rejects(started, says) : started)
     }
     assert.equal(host.callsOf('workspace.create').length, made, fails)
     assert.equal(host.callsOf('agent.launch').length, launched, fails)
@@ -874,7 +888,8 @@ test('falls back to a terminal only when no chat was begun', async () => {
     [refused('agent_launch_surface_unavailable'), 1],
     [refused('runtime_timeout'), 0],
     // Orca says itself that something was done, whatever the code usually means.
-    [JSON.stringify({ ok: false, error: { code: 'invalid_argument', message: 'No.', data: { effectsApplied: true } } }), 0]
+    [JSON.stringify({ ok: false, error: { code: 'invalid_argument', message: 'No.', data: { effectsApplied: true } } }), 0],
+    [JSON.stringify({ ok: false, error: { code: 'invalid_argument', message: 'No.', data: { effectsApplied: 'true' } } }), 0]
   ] as const) {
     runWith(() => answer)
     const host = startHost()
@@ -1302,7 +1317,7 @@ test('notes no start on a card that moved to another board meanwhile', async () 
   let seen: ReturnType<typeof fakeTrello> = []
   const rows = [{ id: 'w1', kind: 'worktree', name: 'x', path: '/x', branch: 'x', hostId: 'local', projectId: 'p1' }]
   host.respond('workspace.create', () => {
-    seen = fakeTrello({ [get]: { body: { ...rawCard, idBoard: ids.other } }, [`POST /cards/${ids.card}/actions/comments`]: { body: { id: 'a1' } } })
+    seen = fakeTrello({ [get]: { body: { ...rawCard, idBoard: ids.other } }, [`POST /cards/${ids.card}/actions/comments`]: { body: { id: ids.other } } })
     host.respond('workspace.list', { workspaces: rows, truncated: false })
     return { workspaceId: 'w1', terminalId: 't1' }
   })
@@ -1360,7 +1375,7 @@ test('an answer that breaks off warns that the card may have been added', async 
   const worker = await mountWorker(main, { host: mockHost(signedIn()) })
   const input = { ...me, listId: ids.todo, name: 'x', description: '' }
   await assert.rejects(worker.request('card.create', input), /Refresh to see/)
-  for (const body of ['null', { id: '' }]) {
+  for (const body of ['null', { id: 'unknown' }]) {
     fakeTrello({ 'POST /cards': { body } })
     await assert.rejects(worker.request('card.create', input), /Refresh to see/)
   }

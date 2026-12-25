@@ -106,6 +106,27 @@ test('notes a start on the card only when asked, for that card alone', async () 
   await shown.unmount()
 })
 
+test('shows the comment about a start right away', async () => {
+  let started = false
+  const host = mockHost({
+    requests: {
+      ...base,
+      'card.get': () => (started ? { ...detail, workspaceId: 'w1', description: 'Read again' } : detail),
+      'card.start': () => {
+        started = true
+        return { workspaceId: 'w1', existing: false, surface: 'chat', promptSent: true, commented: true }
+      }
+    }
+  })
+  const shown = await mount(panel, { host })
+  await shown.press({ type: 'ListItem', label: 'Fix login redirect' })
+  await shown.toggle({ label: 'Comment on the card when the agent starts' })
+  await shown.press({ type: 'Button', text: 'Start agent' })
+  assert.ok(shown.find({ text: /Read again/ }))
+  assert.ok(shown.find({ type: 'Callout', text: 'Agent started in a chat.' }))
+  await shown.unmount()
+})
+
 test('reports the work with the link Orca knows, moves the card, and can undo that move', async () => {
   const sent: unknown[] = []
   const review = 'https://github.com/a/b/pull/7'
@@ -136,13 +157,17 @@ test('reports the work with the link Orca knows, moves the card, and can undo th
 
 test('a move stays undoable until another one is made', async () => {
   let fails = false
+  let gone = false
   let lists = view.lists
   const sent: unknown[] = []
   const host = mockHost({
     requests: {
       ...base,
       'board.get': () => ({ ...view, lists }),
-      'card.get': { ...detail, workspaceId: 'w1' },
+      'card.get': () => {
+        if (gone) throw hostError('action_failed', 'Trello could not find that. It may have been deleted.')
+        return { ...detail, workspaceId: 'w1' }
+      },
       'card.move': () => {
         if (fails) throw hostError('rate_limited', 'No.')
         return moved
@@ -158,6 +183,13 @@ test('a move stays undoable until another one is made', async () => {
   await shown.press({ type: 'Button', text: 'Add comment' })
   assert.ok(shown.find({ type: 'Button', text: 'Undo move' }))
   assert.ok(shown.find({ text: /^Moved to the bottom of “/ }))
+  // Another card that does not open changes nothing.
+  await shown.press({ type: 'Button', text: 'Back to board' })
+  gone = true
+  await shown.press({ type: 'ListItem', label: view.cards[1]!.name })
+  gone = false
+  assert.ok(shown.find({ type: 'Button', text: 'Undo move' }))
+  await shown.press({ type: 'ListItem', label: 'Fix login redirect' })
   // The list can be gone since.
   lists = []
   await shown.press({ type: 'IconButton', label: 'Refresh' })
@@ -643,34 +675,44 @@ test('opens no card with the choices of the one before', async () => {
 })
 
 test('signs out when Trello ends the connection while a start or a report is noted', async () => {
-  for (const what of ['Start agent', 'Add comment']) {
+  for (const what of ['Start agent', 'Add comment', 'cancelled']) {
     let gone = false
+    const starts = what !== 'Add comment'
     const host = mockHost({
       requests: {
         ...base,
         'session.get': () => ({ connected: !gone, memberId: ids.me, name: 'Sam Lee', canStoreToken: true, endsAt: null }),
         'card.get': () => {
           if (gone) throw hostError('consent_required', 'Trello no longer accepts this connection. Connect again.')
-          return { ...detail, workspaceId: what === 'Start agent' ? null : 'w1' }
+          return { ...detail, workspaceId: starts ? null : 'w1' }
         },
-        'card.start': () => {
+        'card.start': ({ comment }) => {
           gone = true
+          assert.equal(comment, true)
+          if (what === 'cancelled') throw hostError('cancelled', 'Trello was disconnected, so no agent was started.')
           return { workspaceId: 'w1', existing: false, surface: 'chat', promptSent: true, commented: false }
         },
-        'card.report': () => {
+        'card.report': ({ listId }) => {
           gone = true
+          assert.equal(listId, ids.doing)
           return { move: null, notMoved: 'Trello no longer accepts this connection. Connect again.' }
         }
       }
     })
     const shown = await mount(panel, { host })
     await shown.press({ type: 'ListItem', label: 'Fix login redirect' })
-    if (what === 'Add comment') await shown.toggle({ type: 'Collapsible', label: 'Report the work to Trello' })
-    await shown.press({ type: 'Button', text: what })
+    if (starts) {
+      await shown.toggle({ type: 'Checkbox', label: 'Comment on the card when the agent starts' })
+    } else {
+      await shown.toggle({ type: 'Collapsible', label: 'Report the work to Trello' })
+      await shown.select({ label: 'Then move the card to' }, ids.doing)
+    }
+    await shown.press({ type: 'Button', text: starts ? 'Start agent' : what })
     assert.ok(shown.find({ label: 'Trello token' }), what)
     assert.equal(shown.find({ type: 'Button', text: 'Back to board' }), null)
     // What was done is still said.
-    assert.ok(shown.find({ type: 'Callout', text: /The comment (may be missing|was added)/ }), what)
+    const said = what === 'cancelled' ? /no agent was started/ : /The comment (may be missing|was added)/
+    assert.ok(shown.find({ type: 'Callout', text: said }), what)
     await shown.unmount()
   }
 })

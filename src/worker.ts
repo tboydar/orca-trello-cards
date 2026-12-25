@@ -8,7 +8,7 @@ import {
 } from './chat'
 import { doneComment, startedComment } from './comment'
 import { cardPrompt, promptIsCut, workspaceName } from './prompt'
-import { fail, requireId, requireToken, shareable, TOKEN_DAYS, trello } from './trello'
+import { fail, ID, requireId, requireToken, shareable, TOKEN_DAYS, trello } from './trello'
 
 /** Token and member in one record, so they always belong together. */
 const SESSION = 'trello.session'
@@ -54,6 +54,11 @@ export default function activate(orca: OrcaWorkerApi): void {
   /** The token in a saved connection, also in one that is damaged. */
   const tokenIn = (saved: string | null | undefined) =>
     /"token"\s*:\s*"([\w-]{32,256})"/.exec(saved ?? '')?.[1] ?? null
+  /** Whether a saved connection is surely over at Trello too. */
+  const revokeSaved = async (saved: string): Promise<boolean> => {
+    const token = tokenIn(saved)
+    return token !== null && trello.revoke(token)
+  }
 
   async function readSession(): Promise<Session | null> {
     const saved = await orca.secrets.get(SESSION)
@@ -66,7 +71,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       if (
         !parsed ||
         typeof member?.id !== 'string' ||
-        !member.id ||
+        !ID.test(member.id) ||
         typeof member.name !== 'string'
       ) {
         throw new Error('not a session')
@@ -84,8 +89,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         if ((await orca.secrets.get(SESSION)) === saved) {
           await orca.secrets.delete(SESSION)
           // Nobody can disconnect it any more, so what is left of it is revoked here.
-          const token = tokenIn(saved)
-          if (token && !(await trello.revoke(token))) {
+          if (!(await revokeSaved(saved))) {
             orca.log('A damaged Trello connection was deleted, but could not be revoked.')
           }
         }
@@ -166,17 +170,17 @@ export default function activate(orca: OrcaWorkerApi): void {
       const token = requireToken(input?.token)
       const member = await trello.me(token)
       const connectedAt = Date.now()
-      const old = tokenIn(await orca.secrets.get(SESSION))
+      const old = await orca.secrets.get(SESSION)
       await orca.secrets.set(SESSION, JSON.stringify({ token, member, connectedAt } satisfies Session))
       // Connected in another panel. Nothing here can use or revoke that token once it is replaced.
-      const oldLeft = old !== null && old !== token && !(await trello.revoke(old))
+      const oldLeft = !!old && tokenIn(old) !== token && !(await revokeSaved(old))
       return { memberId: member.id, name: member.name, endsAt: endOf(connectedAt), oldLeft }
     })
   )
 
   orca.panels.handle('session.disconnect', (input) =>
     inTurn(async () => {
-      const token = tokenIn(await orca.secrets.get(SESSION))
+      const saved = await orca.secrets.get(SESSION)
       const now = await readSession()
       if (now && now.member.id !== input?.memberId) {
         // The person agreed to disconnect the account they see.
@@ -184,7 +188,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       }
       await orca.secrets.delete(SESSION)
       return {
-        revoked: token ? await trello.revoke(token) : true,
+        revoked: !saved || (await revokeSaved(saved)),
         connectedAt: now?.connectedAt ?? null
       }
     })
@@ -343,7 +347,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     const typed = input.link?.trim() ?? ''
     const link = typed ? shareable(typed) : null
     if (typed && (!link || link.length > 2000)) {
-      throw fail('invalid_params', 'That is not a web address, or it has a password or key in it.')
+      throw fail('invalid_params', 'That is not a web address, or it says more than where the page is. Leave out any password, and what follows “?” or “#”.')
     }
     await requireSame(cardId, input.workspaceId)
     // Null when it is gone from Orca, as after a merge. The work can still be reported.
@@ -452,7 +456,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       }
       /** The agent runs by now, so failing to note that must not read as a failed start. */
       const remember = (workspaceId: string) =>
-        save(workspaceId).catch((error: Error) => {
+        save(workspaceId).catch(() => save(workspaceId)).catch((error: Error) => {
           const made = { workspaceId, path: '' }
           throw Object.assign(new UnknownOutcome(`${workspaceId}: ${error.message}`), { made })
         })

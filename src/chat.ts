@@ -193,7 +193,7 @@ async function ask(args: string[]): Promise<NonNullable<Reply['result']> | null>
   }
   const { code = '', message = 'Orca gave no clear answer.', data } = reply.error ?? {}
   // Orca's own word on this counts for more than what the code usually means.
-  if (data?.effectsApplied === true) {
+  if (data?.effectsApplied) {
     throw new UnknownOutcome(message)
   }
   if (NOT_BEGUN.includes(code)) {

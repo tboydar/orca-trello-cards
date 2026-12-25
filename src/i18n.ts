@@ -143,7 +143,8 @@ const zh: Record<string, string> = {
   'Add comment': '新增留言',
   Commenting: '留言中',
   'Comment added.': '留言已新增。',
-  'That is not a web address, or it has a password or key in it.': '這不是有效的網址，或網址裡含有密碼或金鑰。',
+  'That is not a web address, or it says more than where the page is. Leave out any password, and what follows “?” or “#”.':
+    '這不是有效的網址，或網址裡有多餘的內容。請刪掉密碼，以及「?」或「#」後面的部分。',
   'The comment was added, but the card may not have moved.': '留言已新增，但卡片可能沒有移動。',
   'No answer from Trello. Refresh to see if the card was moved before you try again.':
     'Trello 沒有回應。請先重新整理，確認卡片有沒有移動，再決定是否重試。',

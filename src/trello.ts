@@ -51,33 +51,21 @@ export function isWebLink(url: string): boolean {
   }
 }
 
-/** What a value in a web address is called when it opens something by itself. */
-const KEY_NAME = /token|secret|passw|pwd|key$|auth(?!ors?$)|sig$|signature|session|credential/i
-/** Longer than any number or word a link needs, and shorter than a key. */
-const LONG = 24
 /** Places on a page that code hosts name themselves. */
-const ANCHOR = /^((issuecomment-|discussion_r|pullrequestreview-|note_)\d+|diff-[0-9a-f]+([LR]\d+)?)$/
+const ANCHOR = /^#((issuecomment-|discussion_r|pullrequestreview-|note_)\d+|diff-[0-9a-f]+([LR]\d+)?)?$/
 
-/** A web address that can go on a card for all to see: without a password, and with only short, harmless
- *  parts after its path. A path can hold a key too, which nothing can tell, so the person still sees the
- *  link before it is posted. */
+/** A web address that can go on a card for all to see. What follows its path can hold a key under any name,
+ *  and a link to a review needs none of it. A path can hold one too, which nothing can tell, so the person
+ *  still sees the link before it is posted. */
 export function shareable(url: string): string | null {
   if (!isWebLink(url)) {
     return null
   }
   const { username, password, href, search, hash } = new URL(url)
-  let secret = false
-  for (const part of [search, hash].flatMap((text) => text.slice(1).split('&'))) {
-    // Its length as written, and its name as read, since either can be written in another way.
-    secret ||= part.length >= LONG && !ANCHOR.test(part)
-    new URLSearchParams(part).forEach((_value, name) => {
-      secret ||= KEY_NAME.test(name)
-    })
-  }
-  return username || password || secret ? null : href
+  return username || password || search || (hash && !ANCHOR.test(hash)) ? null : href
 }
 
-const ID = /^[0-9a-f]{24}$/i
+export const ID = /^[0-9a-f]{24}$/i
 
 export function requireId(value: unknown, what: string): string {
   if (typeof value !== 'string' || !ID.test(value)) {
@@ -199,7 +187,7 @@ const noAnswer = () => unsure(fail('action_failed', 'Trello answered with an err
 
 /** Whatever Trello makes has an id, so an answer without one does not show that it was made. */
 function toId(raw: { id?: unknown } | null): { id: string } {
-  if (typeof raw?.id !== 'string' || !raw.id) {
+  if (typeof raw?.id !== 'string' || !ID.test(raw.id)) {
     throw noAnswer()
   }
   return { id: raw.id }
