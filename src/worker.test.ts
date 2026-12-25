@@ -465,6 +465,27 @@ test('notes a start on the card when asked, without anything about this computer
   }
 })
 
+test('a start is noted without its branch when Orca cannot name it', async () => {
+  const seen = fakeTrello({
+    [`GET /cards/${ids.card}`]: { body: rawCard },
+    [`POST /cards/${ids.card}/actions/comments`]: { body: { id: ids.other } }
+  })
+  const host = startHost()
+  const worker = await mountWorker(main, { host })
+  const { prompt } = await worker.request('card.get', { ...me, cardId: ids.card })
+  host.respond('workspace.create', () => {
+    host.respond('workspace.list', () => {
+      throw hostError('unavailable', 'Not now.')
+    })
+    return { workspaceId: 'w1' }
+  })
+  assert.equal((await worker.request('card.start', { ...startInput, prompt, comment: true })).commented, true)
+  const sent = new URL(seen.find(({ init }) => init.method === 'POST')!.url).searchParams.get('text')!
+  assert.match(sent, /an agent started/)
+  assert.ok(!sent.includes('Branch'))
+  await worker.deactivate()
+})
+
 test('a start that failed is not noted on the card', async () => {
   const seen = fakeTrello({ [`GET /cards/${ids.card}`]: { body: rawCard } })
   const worker = await mountWorker(main, { host: startHost(() => true) })

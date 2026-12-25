@@ -322,7 +322,11 @@ export default function activate(orca: OrcaWorkerApi): void {
     // The agent runs by now, so whatever goes wrong here must not read as a failed start.
     try {
       const at = new Date()
-      const [found, branch] = await Promise.all([installedAgents(), branchOf(started.workspaceId)])
+      // Without the branch the comment still says what was asked for.
+      const [found, branch] = await Promise.all([
+        installedAgents(),
+        branchOf(started.workspaceId).catch(() => null)
+      ])
       const name = agentChoices(found, false).find((agent) => agent.id === input.agent)?.name
       const text = startedComment(name ?? input.agent, branch, at)
       await asMember(({ token }) => commentOn(token, input, text), input)
