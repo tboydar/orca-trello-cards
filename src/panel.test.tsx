@@ -3,7 +3,7 @@ import { agents, boards, detail, ids, projects, token, view } from './fixtures'
 import * as panel from './panel'
 
 const base = {
-  'session.get': { connected: true, memberId: ids.me, name: 'Sam Lee', canStoreToken: true, endsAt: null },
+  'session.get': { connected: true, memberId: ids.me, name: 'Sam Lee', canStoreToken: true, endsAt: null, cleanup: null },
   'boards.list': boards,
   'board.get': view,
   'card.get': detail,
@@ -18,7 +18,7 @@ test('connects with a pasted token and shows the board', async () => {
     results: { 'shell.openExternal': { opened: true } },
     requests: {
       ...base,
-      'session.get': { connected: false, memberId: null, name: null, canStoreToken: true, endsAt: null },
+      'session.get': { connected: false, memberId: null, name: null, canStoreToken: true, endsAt: null, cleanup: null },
       'session.connect': { memberId: ids.me, name: 'Sam Lee', endsAt: null, oldLeft: true }
     }
   })
@@ -502,7 +502,7 @@ test('a rejected token returns to the connect screen', async () => {
   const host = mockHost({
     requests: {
       ...base,
-      'session.get': () => ({ connected, memberId: connected ? ids.me : null, name: 'Sam Lee', canStoreToken: true, endsAt: null }),
+      'session.get': () => ({ connected, memberId: connected ? ids.me : null, name: 'Sam Lee', canStoreToken: true, endsAt: null, cleanup: null }),
       'boards.list': () => {
         connected = false
         throw hostError('consent_required', 'Trello no longer accepts this connection. Connect again.')
@@ -520,7 +520,7 @@ test('a lost connection leaves nothing of the old account', async () => {
   const host = mockHost({
     requests: {
       ...base,
-      'session.get': () => ({ connected: !gone, memberId: ids.me, name: 'Sam Lee', canStoreToken: true, endsAt: null }),
+      'session.get': () => ({ connected: !gone, memberId: ids.me, name: 'Sam Lee', canStoreToken: true, endsAt: null, cleanup: null }),
       'boards.list': () => {
         if (gone) throw hostError('consent_required', 'Trello no longer accepts this connection. Connect again.')
         return boards
@@ -706,7 +706,7 @@ test('signs out when Trello ends the connection while a start or a report is not
     const host = mockHost({
       requests: {
         ...base,
-        'session.get': () => ({ connected: !gone, memberId: ids.me, name: 'Sam Lee', canStoreToken: true, endsAt: null }),
+        'session.get': () => ({ connected: !gone, memberId: ids.me, name: 'Sam Lee', canStoreToken: true, endsAt: null, cleanup: null }),
         'card.get': () => {
           if (gone) throw hostError('consent_required', 'Trello no longer accepts this connection. Connect again.')
           return { ...detail, workspaceId: starts ? null : 'w1' }
@@ -844,7 +844,7 @@ test('shows who is connected after a refresh, and that account alone is disconne
   const host = mockHost({
     requests: {
       ...base,
-      'session.get': () => ({ connected: true, canStoreToken: true, endsAt: null, ...who }),
+      'session.get': () => ({ connected: true, canStoreToken: true, endsAt: null, cleanup: null, ...who }),
       'session.disconnect': (input) => (asked.push(input), { revoked: true, connectedAt: null })
     }
   })
@@ -942,7 +942,7 @@ test('leaves a card once a start shows that another account is connected', async
     const host = mockHost({
       requests: {
         ...base,
-        'session.get': () => ({ connected: true, canStoreToken: true, endsAt: null, ...who }),
+        'session.get': () => ({ connected: true, canStoreToken: true, endsAt: null, cleanup: null, ...who }),
         'boards.list': ({ memberId }) => {
           asked.push(memberId)
           if (memberId === ids.other && !reached) throw hostError('unavailable', 'Could not reach Trello.')
@@ -1115,5 +1115,44 @@ test('speaks Traditional Chinese when Orca does, worker errors included', async 
   assert.ok(shown.find({ type: 'Button', text: '開始工作' }))
   assert.deepEqual(shown.errors, [])
   assert.deepEqual(shown.warnings, [])
+  await shown.unmount()
+})
+
+test('warns when a damaged connection could not be revoked, and closes the warning', async () => {
+  let dismissed = 0
+  const host = mockHost({
+    requests: {
+      ...base,
+      'session.get': { connected: false, memberId: null, name: null, canStoreToken: true, endsAt: null, cleanup: { connectedAt: null } },
+      'session.dismissCleanup': () => (dismissed++, { ok: true })
+    }
+  })
+  const shown = await mount(panel, { host })
+  const notice = shown.find({ type: 'Callout', text: /Token removed from this computer, but Trello could not be told/ })
+  assert.equal(notice?.props.tone, 'warning')
+  assert.ok(shown.find({ type: 'Callout', text: /Card Panel for Orca/ }))
+  await shown.press({ type: 'Button', text: 'Close' })
+  assert.equal(dismissed, 1)
+  assert.ok(!shown.find({ type: 'Callout', text: /Token removed from this computer/ }))
+  assert.ok(shown.find({ type: 'Button', text: 'Connect' }))
+  assert.deepEqual(shown.errors, [])
+  assert.deepEqual(shown.refusals, [])
+  await shown.unmount()
+})
+
+test('the damaged connection warning names the date and also shows over a live session', async () => {
+  const host = mockHost({
+    requests: {
+      ...base,
+      'session.get': () => ({
+        ...base['session.get'],
+        cleanup: { connectedAt: Date.parse('2026-12-01T04:00:00Z') }
+      }),
+      'session.dismissCleanup': { ok: true }
+    }
+  })
+  const shown = await mount(panel, { host })
+  assert.ok(shown.find({ type: 'Callout', text: /Card Panel for Orca.*2026/ }))
+  assert.ok(shown.find({ type: 'ListItem', label: 'Fix login redirect' }))
   await shown.unmount()
 })

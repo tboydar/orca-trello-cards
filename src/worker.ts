@@ -1,7 +1,7 @@
 import type { PluginRequestInput } from 'orca'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { agentChoices } from './agents'
-import type { Move, Place, Shown } from './protocol'
+import type { Cleanup, Move, Place, Shown } from './protocol'
 import {
   ChangedAnswer, cli, createWithChat, installedAgents, launchChat, linkedReview, UnknownOutcome, untriedOrca,
   wakeChat, type Started
@@ -12,6 +12,15 @@ import { fail, ID, requireId, requireToken, shareable, TOKEN_DAYS, trello } from
 
 /** Token and member in one record, so they always belong together. */
 const SESSION = 'trello.session'
+/** Kept while a damaged connection could not be revoked at Trello. */
+const CLEANUP = 'session.cleanup'
+
+/** Orca's answer names a workspace that cannot be the one this start made. */
+class ConflictingAnswer extends UnknownOutcome {
+  constructor(message: string) {
+    super(message)
+  }
+}
 /** One storage key per card, so two starts never overwrite each other's link. */
 const linkKey = (cardId: string) => `workspace.${cardId}`
 
@@ -77,11 +86,8 @@ export default function activate(orca: OrcaWorkerApi): void {
     return token !== null && trello.revoke(token)
   }
 
-  async function readSession(): Promise<Session | null> {
-    const saved = await orca.secrets.get(SESSION)
-    if (saved === undefined || saved === null) {
-      return null
-    }
+  /** Null for a record that is not a whole connection, without touching what is stored. */
+  function parseSession(saved: string): Session | null {
     try {
       const parsed = JSON.parse(saved) as Partial<Session> | null
       const member = parsed?.member
@@ -91,7 +97,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         !ID.test(member.id) ||
         typeof member.name !== 'string'
       ) {
-        throw new Error('not a session')
+        return null
       }
       return {
         token: requireToken(parsed.token),
@@ -99,20 +105,60 @@ export default function activate(orca: OrcaWorkerApi): void {
         connectedAt: typeof parsed.connectedAt === 'number' ? parsed.connectedAt : null
       }
     } catch {
-      // A damaged record must not wedge the panel: forget it and let the person connect again.
-      // In turn, so a session that another panel saves meanwhile stays. Not awaited: this can run
-      // inside a turn itself.
-      void inTurn(SESSION, async () => {
-        if ((await orca.secrets.get(SESSION)) === saved) {
-          await orca.secrets.delete(SESSION)
-          // Nobody can disconnect it any more, so what is left of it is revoked here.
-          if (!(await revokeSaved(saved))) {
-            orca.log('A damaged Trello connection was deleted, but could not be revoked.')
-          }
-        }
-      }).catch(() => undefined)
       return null
     }
+  }
+
+  /** When a damaged record still says when its token was made, for the person to find it at Trello. */
+  function savedConnectedAt(saved: string): number | null {
+    try {
+      const parsed = JSON.parse(saved) as { connectedAt?: unknown } | null
+      return typeof parsed?.connectedAt === 'number' && Number.isFinite(parsed.connectedAt)
+        ? parsed.connectedAt
+        : null
+    } catch {
+      return null
+    }
+  }
+
+  const asCleanup = (value: unknown): Cleanup | null => {
+    if (!value || typeof value !== 'object') {
+      return null
+    }
+    const at = (value as { connectedAt?: unknown }).connectedAt
+    return at === null || (typeof at === 'number' && Number.isFinite(at)) ? { connectedAt: at } : null
+  }
+
+  async function readSession(): Promise<Session | null> {
+    const saved = await orca.secrets.get(SESSION)
+    if (saved === undefined || saved === null) {
+      return null
+    }
+    const now = parseSession(saved)
+    if (now) {
+      return now
+    }
+    // A damaged record must not wedge the panel: forget it and let the person connect again.
+    // In turn, so a session that another panel saves meanwhile stays.
+    await inTurn(SESSION, async () => {
+      if ((await orca.secrets.get(SESSION)) !== saved) {
+        return
+      }
+      await orca.secrets.delete(SESSION)
+      // Nobody can disconnect it any more, so what is left of it is revoked here.
+      if (!(await revokeSaved(saved))) {
+        orca.log('A damaged Trello connection was deleted, but could not be revoked.')
+        // Told in the panel too, and kept there until the person closes it or connects again.
+        await orca.storage.set(CLEANUP, { connectedAt: savedConnectedAt(saved) } satisfies Cleanup).catch(
+          (error: Error) => {
+            orca.log(`The note that a damaged Trello connection could not be revoked was not kept: ${error.message}`)
+          }
+        )
+      }
+    }).catch((error: Error) => {
+      orca.log(`A damaged Trello connection could not be forgotten: ${error.message}`)
+    })
+    return null
   }
 
   async function session(): Promise<Session> {
@@ -130,8 +176,9 @@ export default function activate(orca: OrcaWorkerApi): void {
   async function dropIfGone(error: unknown, token: string): Promise<void> {
     if (error instanceof Error && 'tokenGone' in error && error.tokenGone) {
       await inTurn(SESSION, async () => {
-        // Someone may have connected again meanwhile.
-        if ((await readSession())?.token === token) {
+        // Someone may have connected again meanwhile. Read directly: this already runs in the turn.
+        const saved = await orca.secrets.get(SESSION)
+        if (saved && parseSession(saved)?.token === token) {
           await orca.secrets.delete(SESSION)
         }
       })
@@ -169,8 +216,10 @@ export default function activate(orca: OrcaWorkerApi): void {
   }
 
   orca.panels.handle('session.get', async () => {
-    const [now, protection] = await Promise.all([
-      readSession(),
+    // First, since cleaning up a damaged record may be what leaves a note to show now.
+    const now = await readSession()
+    const [savedCleanup, protection] = await Promise.all([
+      orca.storage.get(CLEANUP).catch(() => null),
       orca.host.call('secrets.protection')
     ])
     return {
@@ -178,9 +227,17 @@ export default function activate(orca: OrcaWorkerApi): void {
       memberId: now?.member.id ?? null,
       name: now?.member.name ?? null,
       canStoreToken: protection.status === 'os-keyring',
-      endsAt: endOf(now?.connectedAt ?? null)
+      endsAt: endOf(now?.connectedAt ?? null),
+      cleanup: asCleanup(savedCleanup)
     }
   })
+
+  orca.panels.handle('session.dismissCleanup', () =>
+    inTurn(SESSION, async () => {
+      await orca.storage.delete(CLEANUP)
+      return { ok: true as const }
+    })
+  )
 
   orca.panels.handle('session.connect', (input) =>
     inTurn(SESSION, async () => {
@@ -189,6 +246,11 @@ export default function activate(orca: OrcaWorkerApi): void {
       const connectedAt = Date.now()
       const old = await orca.secrets.get(SESSION)
       await orca.secrets.set(SESSION, JSON.stringify({ token, member, connectedAt } satisfies Session))
+      // Connected again: the note about an earlier damaged record is no longer needed here. If this
+      // connection replaced one that could not be revoked, `oldLeft` still says so.
+      await orca.storage.delete(CLEANUP).catch((error: Error) => {
+        orca.log(`The note about an earlier damaged Trello connection could not be cleared: ${error.message}`)
+      })
       // Connected in another panel. Nothing here can use or revoke that token once it is replaced.
       const oldLeft = !!old && tokenIn(old) !== token && !(await revokeSaved(old))
       return { memberId: member.id, name: member.name, endsAt: endOf(connectedAt), oldLeft }
@@ -198,7 +260,8 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('session.disconnect', (input) =>
     inTurn(SESSION, async () => {
       const saved = await orca.secrets.get(SESSION)
-      const now = await readSession()
+      // Read directly: this already runs in the turn, and a damaged record is revoked below.
+      const now = saved ? parseSession(saved) : null
       if (now && now.member.id !== input?.memberId) {
         // The person agreed to disconnect the account they see.
         throw otherAccount()
@@ -567,6 +630,39 @@ export default function activate(orca: OrcaWorkerApi): void {
         )
         return { all, here, complete: listed !== null && !listed.truncated }
       }
+      /** What Orca's answer says, checked against the workspaces that were here before and those listed now.
+       *  An answer that contradicts itself or names an older workspace is not this start's. */
+      const judge = (
+        made: { workspaceId: string | null; path: string },
+        all: typeof first.workspaces,
+        here: typeof first.workspaces
+      ): { id: string | null; conflict: string | null } => {
+        const { workspaceId, path } = made
+        if (!workspaceId) {
+          // Only a path. The caller looks for the new workspace with it, and no answer is contradicted.
+          return { id: null, conflict: null }
+        }
+        if (before.has(workspaceId)) {
+          return { id: null, conflict: 'The workspace Orca named was there before this start.' }
+        }
+        const row = all.find((workspace) => workspace.id === workspaceId)
+        if (row) {
+          if (!here.some((workspace) => workspace.id === row.id)) {
+            return { id: null, conflict: 'The workspace Orca named is not in this project on this computer.' }
+          }
+          if (path && row.path !== path) {
+            return { id: null, conflict: 'The workspace and the path Orca named do not match.' }
+          }
+        } else if (path) {
+          // An id-only answer can name a workspace Orca does not list yet. A path that belongs to
+          // another new workspace here says the two parts of the answer are not about the same one.
+          const byPath = here.find((workspace) => workspace.path === path)
+          if (byPath && byPath.id !== workspaceId) {
+            return { id: null, conflict: 'The workspace and the path Orca named do not match.' }
+          }
+        }
+        return { id: workspaceId, conflict: null }
+      }
       // Of a workspace before this one, which is gone.
       await orca.storage.delete(pendingKey(cardId))
       // Kept until the outcome is sure. Whatever fails from here on, even storage or this worker, nobody
@@ -585,9 +681,13 @@ export default function activate(orca: OrcaWorkerApi): void {
           ? await createWithChat({ projectId: input.projectId, name, agent: input.agent, prompt, baseBranch })
           : null
         if (chat) {
+          const looked = await newHere()
+          const judged = judge(chat, looked.all, looked.here)
+          if (judged.conflict) {
+            throw new ConflictingAnswer(judged.conflict)
+          }
           const workspaceId =
-            chat.workspaceId ??
-            (await newHere()).here.find((workspace) => workspace.path === chat.path)?.id
+            judged.id ?? looked.here.find((workspace) => workspace.path === chat.path)?.id
           if (!workspaceId) {
             throw Object.assign(new UnknownOutcome('Orca gave no clear answer.'), { made: chat })
           }
@@ -614,24 +714,33 @@ export default function activate(orca: OrcaWorkerApi): void {
         // The workspace can exist even so: Orca's error then names it. Only new ones count, so
         // another workspace is never taken for this card's.
         const message = String((error as Error).message)
-        const { here, complete } = await newHere()
+        const { all, here, complete } = await newHere()
         // The whole name, as another card's can begin with it. Orca may put a prefix or a number to it.
         const named = new RegExp(`(^|/)${name}(-\\d+)?$`)
         const alike = here.filter(
           (workspace) => named.test(workspace.name) || named.test(workspace.branch ?? '')
         )
         const told = error instanceof UnknownOutcome ? error.made : null
-        const madeId =
-          told?.workspaceId ??
-          here.find((workspace) => told?.path && workspace.path === told.path)?.id ??
-          here.find((workspace) => mentions(message, workspace.id))?.id ??
-          // After a list that was cut short, an old one can look new. Then only Orca's own word counts.
-          (alike.length === 1 && !first.truncated ? alike[0]!.id : null)
         const lookFirst = (reason: string) =>
           fail(
             'action_failed',
             `A workspace may have been created. Look in Orca's sidebar before you start again.\n${reason.slice(0, 300)}`
           )
+        if (error instanceof ConflictingAnswer) {
+          throw lookFirst(message)
+        }
+        let madeId: string | null = null
+        if (told) {
+          const checked = judge(told, all, here)
+          if (checked.conflict) {
+            throw lookFirst(checked.conflict)
+          }
+          madeId = checked.id ?? here.find((workspace) => !!told.path && workspace.path === told.path)?.id ?? null
+        }
+        madeId ??=
+          here.find((workspace) => mentions(message, workspace.id))?.id ??
+          // After a list that was cut short, an old one can look new. Then only Orca's own word counts.
+          (alike.length === 1 && !first.truncated ? alike[0]!.id : null)
         if (!madeId) {
           if (!complete || error instanceof UnknownOutcome) {
             throw lookFirst(message)

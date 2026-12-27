@@ -1,7 +1,7 @@
 import { atom, derived, plugin, read, set, shell, update } from 'orca'
 import { agentChoices, chosenAgent } from './agents'
 import { dateText, t } from './i18n'
-import type { AgentChoice, Board, BoardView, CardDetail, Move, Project } from './protocol'
+import type { AgentChoice, Board, BoardView, CardDetail, Cleanup, Move, Project } from './protocol'
 import { API_KEY, TOKEN_DAYS } from './trello'
 
 type Session = {
@@ -10,6 +10,8 @@ type Session = {
   name: string | null
   canStoreToken: boolean
   endsAt: number | null
+  /** A damaged connection that was removed here but not revoked at Trello. */
+  cleanup: Cleanup | null
 }
 
 export const session = atom<Session | null>(null)
@@ -203,7 +205,7 @@ export const connect = () =>
   run('Connecting', async () => {
     const { oldLeft, ...now } = await plugin.request('session.connect', { token: read(tokenDraft) })
     set(tokenDraft, '')
-    set(session, { connected: true, canStoreToken: true, ...now })
+    set(session, { connected: true, canStoreToken: true, cleanup: null, ...now })
     if (oldLeft) {
       tell(
         'An earlier connection was replaced, but Trello could not be told. In your Trello account settings, revoke the older “Card Panel for Orca”.',
@@ -229,6 +231,12 @@ export const disconnect = () =>
         { date: connectedAt ? dateText(connectedAt) : '' }
       )
     }
+  })
+
+export const dismissCleanup = () =>
+  run('Closing', async () => {
+    await plugin.request('session.dismissCleanup')
+    update(session, (now) => (now ? { ...now, cleanup: null } : now))
   })
 
 export const refresh = () =>

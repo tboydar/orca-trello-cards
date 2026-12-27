@@ -51,6 +51,9 @@ export type Place = { listId: string; pos: number }
 /** A move that can be taken back: where the card was, and where it went. */
 export type Move = { cardId: string; from: Place; to: Place }
 export type Project = { id: string; hostId: string | null; name: string }
+/** A damaged connection removed from this computer that Trello did not confirm revoking.
+ *  `connectedAt` is when it was made, when the record still says. */
+export type Cleanup = { connectedAt: number | null }
 
 /** The account the panel shows. Nothing is read or written as another one: `conflict` when it has
  *  changed. */
@@ -58,10 +61,13 @@ export type Shown = { memberId: string | null }
 
 declare module 'orca' {
   interface PluginRequests {
-    /** `endsAt` is the latest day the token can end; null for one from 0.1.0, which never ends. */
+    /** `endsAt` is the latest day the token can end; null for one from 0.1.0, which never ends.
+     *  `cleanup` is set while an earlier, damaged connection could not be revoked at Trello. */
     'session.get': {
-      output: { connected: boolean; memberId: string | null; name: string | null; canStoreToken: boolean; endsAt: number | null }
+      output: { connected: boolean; memberId: string | null; name: string | null; canStoreToken: boolean; endsAt: number | null; cleanup: Cleanup | null }
     }
+    /** Closes the note about a damaged connection that could not be revoked. */
+    'session.dismissCleanup': { output: { ok: true } }
     'session.connect': {
       input: { token: string }
       /** `oldLeft` when the connection this one replaces could not be revoked. */
