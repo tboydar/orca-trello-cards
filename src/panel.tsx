@@ -5,9 +5,10 @@ import {
 import { BoardScreen } from './board-screen'
 import { CardScreen } from './card-screen'
 import { dateText, t } from './i18n'
+import type { Cleanup } from './protocol'
 import {
-  authorize, board, busy, card, connect, disconnect, error, lastMove, leaving, notice, refresh, session,
-  start, tokenDraft, undoMove
+  authorize, board, busy, card, connect, disconnect, dismissCleanup, error, lastMove, leaving, notice, refresh,
+  session, start, tokenDraft, undoMove
 } from './state'
 
 const REMIND_MS = 7 * 24 * 60 * 60 * 1000
@@ -51,6 +52,26 @@ function ConnectScreen({ canStoreToken }: { canStoreToken: boolean }) {
         )}
       </Text>
     </Box>
+  )
+}
+
+/** A damaged connection had to be removed here, and Trello may still honour its token. */
+function CleanupNotice({ cleanup, working }: { cleanup: Cleanup; working: boolean }) {
+  return (
+    <Callout tone="warning">
+      <Stack gap="xs">
+        <Text size="sm">
+          {cleanup.connectedAt !== null
+            ? t('Token removed from this computer, but Trello could not be told. In your Trello account settings, revoke “Card Panel for Orca”, connected on {date}.', {
+                date: dateText(cleanup.connectedAt)
+              })
+            : t('Token removed from this computer, but Trello could not be told. In your Trello account settings, revoke “Card Panel for Orca”.')}
+        </Text>
+        <Button size="sm" variant="outline" disabled={working} onPress={dismissCleanup}>
+          {t('Close')}
+        </Button>
+      </Stack>
+    </Callout>
   )
 }
 
@@ -110,6 +131,7 @@ export default function Panel() {
       </Row>
       {failure ? <Callout tone="danger">{failure}</Callout> : null}
       {message ? <Callout tone={message.tone}>{message.text}</Callout> : null}
+      {now?.cleanup ? <CleanupNotice cleanup={now.cleanup} working={working !== null} /> : null}
       {now?.connected ? <UndoMove /> : null}
       {now?.connected && now.endsAt !== null && now.endsAt - Date.now() < REMIND_MS ? (
         <Callout tone="warning">

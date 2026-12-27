@@ -221,6 +221,75 @@ test('forgetting a damaged session never takes the one another panel saves meanw
   await worker.deactivate()
 })
 
+test('a damaged connection that cannot be revoked leaves a note until it is closed', async () => {
+  for (const saved of [
+    '',
+    'not json',
+    JSON.stringify({ token: 123, member: { id: ids.me, name: 'Sam Lee' } }),
+    JSON.stringify({ token: 'short', member: { id: ids.me, name: 'Sam Lee' } }),
+    JSON.stringify({ token: `${token}\n?`, member: { id: ids.me, name: 'Sam Lee' } })
+  ]) {
+    const seen = fakeTrello({})
+    const host = mockHost({ secrets: { 'trello.session': saved } })
+    let worker = await mountWorker(main, { host })
+    const now = await worker.request('session.get')
+    assert.equal(now.connected, false, saved)
+    assert.deepEqual(now.cleanup, { connectedAt: null }, saved)
+    assert.deepEqual(host.data().storage['session.cleanup'], { connectedAt: null }, saved)
+    assert.deepEqual(host.data().secrets, {}, saved)
+    assert.equal(seen.filter(({ init }) => init.method === 'DELETE').length, 0, saved)
+    // Closing the panel and opening it again shows the same note until it is dismissed.
+    await worker.deactivate()
+    worker = await mountWorker(main, { host })
+    assert.deepEqual((await worker.request('session.get')).cleanup, { connectedAt: null }, saved)
+    assert.deepEqual(await worker.request('session.dismissCleanup'), { ok: true })
+    assert.equal(host.data().storage['session.cleanup'], undefined, saved)
+    assert.equal((await worker.request('session.get')).cleanup, null, saved)
+    await worker.deactivate()
+  }
+})
+
+test('a damaged connection Trello did not confirm revoking keeps its date, a revoked one leaves no note', async () => {
+  const connectedAt = Date.parse('2026-12-01T04:00:00Z')
+  for (const [status, body, kept] of [
+    [200, {}, false],
+    [401, 'invalid token', false],
+    [401, 'invalid key', true],
+    [503, '', true]
+  ] as const) {
+    // The member's name is missing, so the record is damaged, yet its token can still be read.
+    const saved = JSON.stringify({ token, member: { id: ids.me }, connectedAt })
+    const seen = fakeTrello({ [`DELETE /tokens/${token}`]: { status, body } })
+    const host = mockHost({ secrets: { 'trello.session': saved } })
+    const worker = await mountWorker(main, { host })
+    const now = await worker.request('session.get')
+    assert.equal(now.connected, false)
+    assert.deepEqual(now.cleanup, kept ? { connectedAt } : null, `${status} ${String(body)}`)
+    if (kept) {
+      assert.deepEqual(host.data().storage['session.cleanup'], { connectedAt })
+    } else {
+      assert.equal(host.data().storage['session.cleanup'], undefined)
+    }
+    assert.equal(seen.filter(({ init }) => init.method === 'DELETE').length, 1)
+    await worker.deactivate()
+  }
+})
+
+test('connecting again clears the note about a damaged connection', async () => {
+  fakeTrello({ 'GET /members/me': { body: { id: ids.me, fullName: 'Sam Lee' } } })
+  const host = mockHost({ secrets: { 'trello.session': 'not json' }, storage: { 'session.cleanup': { connectedAt: null } } })
+  const worker = await mountWorker(main, { host })
+  const before = await worker.request('session.get')
+  assert.deepEqual(before.cleanup, { connectedAt: null })
+  const { oldLeft } = await worker.request('session.connect', { token })
+  assert.equal(oldLeft, false)
+  assert.equal(host.data().storage['session.cleanup'], undefined)
+  const after = await worker.request('session.get')
+  assert.equal(after.connected, true)
+  assert.equal(after.cleanup, null)
+  await worker.deactivate()
+})
+
 test('loads a board, and moves a card', async () => {
   const seen = fakeTrello({
     [`GET /boards/${ids.board}/lists`]: { body: [{ id: ids.todo, name: 'To do' }] },
@@ -1138,6 +1207,99 @@ test('keeps the workspace an odd answer names, and never takes the one of anothe
     await next.deactivate()
     await worker.deactivate()
   }
+})
+
+test('a chat answer that names an old workspace or contradicts itself is not linked', async () => {
+  fakeTrello({ [`GET /cards/${ids.card}`]: { body: rawCard } })
+  const ok = (result: unknown) => JSON.stringify({ ok: true, result })
+  const launch = { outcome: { kind: 'structured' }, prompt: { outcome: 'journaled' } }
+  const row = { id: 'identity:n1', kind: 'worktree', name: 'x', path: '/x', branch: 'x', hostId: 'local', projectId: 'p1' }
+  const old = { ...row, id: 'identity:old', name: 'old', path: '/old', branch: 'old' }
+  for (const [what, answer, listed, reason] of [
+    ['older', ok({ worktree: { identity: { key: 'old' } }, launch }), [], /before you start again/],
+    ['older with new path', ok({ worktree: { identity: { key: 'old' } }, launch: { ...launch, worktreeId: 'r1::/x' } }), [], /before you start again/],
+    ['id and path disagree', ok({ worktree: { identity: { key: 'n1' } }, launch: { ...launch, worktreeId: 'r1::/x' } }), [{ ...row, path: '/other' }], /do not match/],
+    ['path of another workspace', ok({ worktree: { identity: { key: 'n1' } }, launch: { ...launch, worktreeId: 'r1::/x' } }), [{ ...row, id: 'identity:n2' }], /do not match/],
+    ['another project', ok({ worktree: { identity: { key: 'n1' } }, launch: { ...launch, worktreeId: 'r1::/x' } }), [{ ...row, projectId: 'p2' }], /not in this project/],
+    ['another computer', ok({ worktree: { identity: { key: 'n1' } }, launch: { ...launch, worktreeId: 'r1::/x' } }), [{ ...row, hostId: 'ssh:box' }], /not in this project/]
+  ] as const) {
+    const host = startHost()
+    let made = 0
+    runWith((args) => {
+      made += Number(args[0] === 'worktree')
+      return args[0] === 'worktree' ? answer : null
+    })
+    host.respond('workspace.list', () => ({ workspaces: made ? [old, ...listed] : [old], truncated: false }))
+    const worker = await mountWorker(main, { host })
+    const { prompt } = await worker.request('card.get', { ...me, cardId: ids.card })
+    const input = { ...startInput, prompt, surface: 'chat' as const }
+    await assert.rejects(worker.request('card.start', input), reason)
+    const now = await worker.request('card.get', { ...me, cardId: ids.card })
+    assert.deepEqual([now.workspaceId, now.agentPending, now.startUnsure !== null], [null, false, true], what)
+    assert.equal(host.data().storage[`workspace.${ids.card}`], undefined, what)
+    assert.equal(host.callsOf('workspace.create').length + host.callsOf('agent.launch').length, 0, what)
+    await worker.deactivate()
+    const next = await mountWorker(main, { host })
+    await assert.rejects(next.request('card.start', input), /earlier start/)
+    assert.equal(made, 1, what)
+    await next.deactivate()
+  }
+})
+
+test('a chat answer in an unknown form is still checked for an old or contradictory workspace', async () => {
+  fakeTrello({ [`GET /cards/${ids.card}`]: { body: rawCard } })
+  const ok = (result: unknown) => JSON.stringify({ ok: true, result })
+  const row = { id: 'identity:n1', kind: 'worktree', name: 'x', path: '/x', branch: 'x', hostId: 'local', projectId: 'p1' }
+  const old = { ...row, id: 'identity:old', name: 'old', path: '/old', branch: 'old' }
+  for (const [what, answer, listed, reason] of [
+    ['old', ok({ worktree: { identity: { key: 'old' } }, launch: { outcome: { kind: 'window' } } }), [], /before you start again/],
+    ['disagree', ok({ worktree: { identity: { key: 'n1' } }, launch: { outcome: { kind: 'window' }, worktreeId: 'r1::/x' } }), [{ ...row, path: '/other' }], /do not match/]
+  ] as const) {
+    const host = startHost()
+    const calls: string[] = []
+    let made = 0
+    runWith((args) => {
+      calls.push(args[0]!)
+      made += Number(args[0] === 'worktree')
+      return args[0] === 'worktree' ? answer : null
+    })
+    host.respond('workspace.list', () => ({ workspaces: made ? [old, ...listed] : [old], truncated: false }))
+    const worker = await mountWorker(main, { host })
+    const { prompt } = await worker.request('card.get', { ...me, cardId: ids.card })
+    await assert.rejects(worker.request('card.start', { ...startInput, prompt, surface: 'chat' as const }), reason)
+    const now = await worker.request('card.get', { ...me, cardId: ids.card })
+    assert.deepEqual([now.workspaceId, now.agentPending, now.startUnsure !== null], [null, false, true], what)
+    assert.equal(host.data().storage[`workspace.${ids.card}`], undefined, what)
+    assert.equal(calls.filter((call) => call === 'agent').length, 0, what)
+    assert.equal(made, 1, what)
+    await worker.deactivate()
+  }
+})
+
+test('a chat answer naming this start, with a matching path, is linked', async () => {
+  fakeTrello({ [`GET /cards/${ids.card}`]: { body: rawCard } })
+  const ok = (result: unknown) => JSON.stringify({ ok: true, result })
+  const launch = { outcome: { kind: 'structured' }, prompt: { outcome: 'journaled' } }
+  const row = { id: 'identity:n1', kind: 'worktree', name: 'x', path: '/x', branch: 'x', hostId: 'local', projectId: 'p1' }
+  const old = { ...row, id: 'identity:old', name: 'old', path: '/old', branch: 'old' }
+  let made = 0
+  runWith((args) => {
+    made += Number(args[0] === 'worktree')
+    return args[0] === 'worktree'
+      ? ok({ worktree: { identity: { key: 'n1' } }, launch: { ...launch, worktreeId: 'r1::/x' } })
+      : null
+  })
+  const host = startHost()
+  host.respond('workspace.list', () => ({ workspaces: made ? [old, row] : [old], truncated: false }))
+  const worker = await mountWorker(main, { host })
+  const { prompt } = await worker.request('card.get', { ...me, cardId: ids.card })
+  const started = await worker.request('card.start', { ...startInput, prompt, surface: 'chat' as const })
+  assert.deepEqual(started, { workspaceId: 'identity:n1', existing: false, surface: 'chat', promptSent: true, commented: null })
+  const now = await worker.request('card.get', { ...me, cardId: ids.card })
+  assert.deepEqual([now.workspaceId, now.agentPending, now.startUnsure], ['identity:n1', false, null])
+  assert.deepEqual(host.data().storage[`workspace.${ids.card}`], { id: 'identity:n1', hostId: 'local' })
+  assert.equal(made, 1)
+  await worker.deactivate()
 })
 
 test('a launch that timed out is never offered again, in a chat or in a terminal', async () => {

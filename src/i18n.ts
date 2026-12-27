@@ -115,6 +115,8 @@ const zh: Record<string, string> = {
     '要中斷 Trello 連線嗎？token 會被刪除並撤銷，之後要重新取得才能再連線。',
   Disconnect: '中斷連線',
   Cancel: '取消',
+  Close: '關閉',
+  Closing: '關閉中',
   'Some items are left out. See the whole card in Trello.':
     '內容太多，有些項目沒有顯示。完整內容請到 Trello 查看。',
   'Files open in your browser, where you may need to sign in to Trello.':
